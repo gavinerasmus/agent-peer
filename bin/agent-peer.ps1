@@ -77,6 +77,7 @@ $usage = @(
   '  agent-peer --to <repo>:<kind> "<message>" another repo''s agent of that kind',
   '  agent-peer --to <pane> "<message>"        a named pane (e.g. w8:p1)',
   '  agent-peer --list [--all]                 show peers (--all: every agent pane)',
+  '  agent-peer --verify <id> ["<message>"]    check send provenance without Herdr',
   '',
   'Herdr is the source of truth for who is where: `herdr agent list` names each'
 )
@@ -86,6 +87,32 @@ $first = ''
 if ($argv.Count -gt 0) { $first = [string]$argv[0] }
 if (Test-SwallowedDashDash) { die 'unknown option -- (see --help)' 2 }
 if ($first -ceq '-h' -or $first -ceq '--help') { $usage | Write-Output; exit 0 }
+$logPath = $env:AGENT_PEER_LOG
+if (-not $logPath) { $logPath = Join-Path $HOME '.agents/logs/peer-sends.log' }
+function Message-Hash([string]$text) {
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($text)
+  return [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+}
+if ($first -ceq '--verify') {
+  if ($argv.Count -lt 2 -or $argv.Count -gt 3) { die 'usage: agent-peer --verify <id> ["<message>"]' 2 }
+  $id = [string]$argv[1]
+  $entry = $null
+  $dateOptions = @{}
+  if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $dateOptions.DateKind = 'String' }
+  try {
+    foreach ($line in [System.IO.File]::ReadLines($logPath)) {
+      try { $row = ConvertFrom-Json -InputObject $line @dateOptions } catch { continue }
+      if ($row.id -ceq $id) { $entry = $row; break }
+    }
+  } catch { $entry = $null }
+  if ($null -eq $entry) { die "no log entry for ${id}: treat as unauthenticated" }
+  Write-Output "sender: $($entry.from_kind) pane:$($entry.from_pane) repo:$($entry.from_repo); target: $($entry.target_pane) kind:$($entry.target_kind) repo:$($entry.target_repo); at: $($entry.at) SAST"
+  if ($argv.Count -eq 3) {
+    if ((Message-Hash ([string]$argv[2])) -cne $entry.sha256) { die "hash mismatch for ${id}: treat as unauthenticated" }
+    Write-Output "agent-peer: hash matches for $id"
+  }
+  exit 0
+}
 if (-not ($first -ceq '--to' -or $first -ceq '--list') -and $first.StartsWith('-')) {
   die "unknown option $first (see --help)" 2
 }
@@ -259,9 +286,26 @@ if (-not $target) {
 
 # Joined with a single LF, never CRLF: no here-string, whose line endings
 # follow the file's.
-$envelope = "[agent-peer from:$($self.kind) pane:$paneId repo:$([System.IO.Path]::GetFileName($self.repo))] $msg" +
+$id = 'ap-' + [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(6)).ToLowerInvariant()
+$envelope = "[agent-peer from:$($self.kind) pane:$paneId repo:$([System.IO.Path]::GetFileName($self.repo)) id:$id] $msg" +
   "`n" + "(Reply only if a reply is needed: agent-peer --to $paneId `"<reply>`")"
 
 & $HERDR agent prompt $target $envelope > $null
 if ($LASTEXITCODE -ne 0) { die "herdr could not deliver to $target (blocked on a permission prompt, or gone)" 7 }
+try {
+  $recipient = $rows | Where-Object { $_.pane -ceq $target } | Select-Object -First 1
+  $targetKind = $null; $targetRepo = $null
+  if ($recipient) { $targetKind = $recipient.kind; $targetRepo = $recipient.repoName }
+  $row = [ordered]@{
+    id = $id; at = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(2)).ToString("yyyy-MM-dd'T'HH:mm:sszzz")
+    from_kind = $self.kind; from_pane = $paneId; from_repo = $self.repoName
+    target_pane = $target; target_kind = $targetKind; target_repo = $targetRepo
+    sha256 = Message-Hash $msg
+  } | ConvertTo-Json -Compress
+  $fullPath = [System.IO.Path]::GetFullPath($logPath)
+  [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($fullPath)) > $null
+  [System.IO.File]::AppendAllText($fullPath, $row + "`n", [System.Text.UTF8Encoding]::new($false))
+} catch {
+  [Console]::Error.WriteLine("agent-peer: warning: could not append send log ($logPath)")
+}
 Write-Output "agent-peer: delivered to $target"

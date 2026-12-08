@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, realpathSync } from 'node:fs';
@@ -55,7 +56,7 @@ function setup(impl: Impl) {
   const run = (pane: string, args: string[], extra: Record<string, string> = {}, via = impl) =>
     spawnSync(via.cmd, [...via.args, ...args], {
       cwd: temp, encoding: 'utf8',
-      env: { ...process.env, HERDR_PANE_ID: pane, AGENT_PEER_HERDR: process.execPath, ...extra },
+      env: { ...process.env, HERDR_PANE_ID: pane, AGENT_PEER_HERDR: process.execPath, AGENT_PEER_LOG: resolve(temp, 'logs/peer-sends.log'), ...extra },
     });
   const sent = () => readFileSync(resolve(temp, 'sent'), 'utf8');
   return { temp, repo, other, agents, run, sent, cleanup: () => rmSync(temp, { recursive: true, force: true }) };
@@ -78,7 +79,7 @@ both('sends to the other agent in the same repo, tagged with the sender pane', (
   assert.equal(r.status, 0, r.stderr);
   const [target, text] = t.sent().split('\n', 2);
   assert.equal(target, 'w1:p2');
-  assert.match(text, /^\[agent-peer from:claude pane:w1:p1 repo:repo\] hello/);
+  assert.match(text, /^\[agent-peer from:claude pane:w1:p1 repo:repo id:ap-[0-9a-f]{12}\] hello/);
   assert.match(t.sent(), /agent-peer --to w1:p1/);
 });
 
@@ -145,7 +146,7 @@ both('--to <repo>[:kind] reaches another repo; Claude by default; --list --all s
   let r = t.run('w1:p1', ['--to', 'other', 'x']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(t.sent().split('\n')[0], 'w2:p1');
-  assert.match(t.sent(), /^w2:p1\n\[agent-peer from:claude pane:w1:p1 repo:repo\] x/);
+  assert.match(t.sent(), /^w2:p1\n\[agent-peer from:claude pane:w1:p1 repo:repo id:ap-[0-9a-f]{12}\] x/);
   r = t.run('w1:p1', ['--to', 'other:codex', 'x']);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(t.sent().split('\n')[0], 'w2:p2');
@@ -168,6 +169,7 @@ both('--to <repo>[:kind] reaches another repo; Claude by default; --list --all s
 // Everything a shell, cmd.exe or PowerShell might expand, re-quote or split,
 // plus non-ASCII, a newline and a trailing backslash.
 const hostile = '" \' $HOME $(whoami) ` % ! ^ & | < > ; \\ \\\\" é ✓ 中文\nline two ends in \\';
+const withoutId = (text: string) => text.replace(/ id:ap-[0-9a-f]{12}(?=\])/g, '');
 const envelope = (msg: string) =>
   `w1:p2\n[agent-peer from:claude pane:w1:p1 repo:repo] ${msg}\n(Reply only if a reply is needed: agent-peer --to w1:p1 "<reply>")`;
 
@@ -175,14 +177,14 @@ both('a hostile message arrives byte for byte, in an LF-joined envelope', (t) =>
   t.agents([['w1:p1', 'claude', 'w1', t.repo], ['w1:p2', 'codex', 'w1', t.repo]]);
   const r = t.run('w1:p1', [hostile]);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(t.sent(), envelope(hostile));
+  assert.equal(withoutId(t.sent()), envelope(hostile));
 });
 
 both('a message that looks like a path is not rewritten', (t) => {
   t.agents([['w1:p1', 'claude', 'w1', t.repo], ['w1:p2', 'codex', 'w1', t.repo]]);
   const r = t.run('w1:p1', ['/invoices returns 500']);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(t.sent(), envelope('/invoices returns 500'));
+  assert.equal(withoutId(t.sent()), envelope('/invoices returns 500'));
 });
 
 both('flags arrive intact: -- and -x are refused, not sent', (t) => {
@@ -217,7 +219,7 @@ pwshOnly('a bare -- is refused when called in-session too', false, (t) => {
   assert.equal(r.status, 2, r.stderr);
   r = t.run('w1:p1', call('--to w1:p2 x'), {}, inSession);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(t.sent(), envelope('x'));
+  assert.equal(withoutId(t.sent()), envelope('x'));
 });
 
 pwshOnly('a herdr that is a batch file is refused', notWindows, (t) => {
@@ -248,6 +250,76 @@ pwshOnly('Windows PowerShell 5.1 relaunches under pwsh with the message intact',
       args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolve(root, 'bin/agent-peer.ps1')] };
     const r = t.run('w1:p1', [hostile], {}, ps51);
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(t.sent(), envelope(hostile));
+    assert.equal(withoutId(t.sent()), envelope(hostile));
     assert.equal(t.run('w1:p1', ['-x', 'y'], {}, ps51).status, 2);
   });
+
+both('logs accepted sends without body and verifies exact text without Herdr', (t) => {
+  t.agents([['w1:p1', 'claude', 'w1', t.repo], ['w2:p2', 'codex', 'w2', t.other]]);
+  const msg = hostile + '\n\n';
+  const r = t.run('w1:p1', ['--to', 'w2:p2', msg]);
+  assert.equal(r.status, 0, r.stderr);
+  const log = readFileSync(resolve(t.temp, 'logs/peer-sends.log'), 'utf8');
+  const row = JSON.parse(log);
+  assert.match(row.id, /^ap-[0-9a-f]{12}$/);
+  assert.ok(t.sent().includes(` id:${row.id}] ${msg}`));
+  assert.match(row.at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+02:00$/);
+  assert.ok(Math.abs(Date.now() - Date.parse(row.at)) < 10000);
+  assert.deepEqual(row, {
+    id: row.id, at: row.at, from_kind: 'claude', from_pane: 'w1:p1', from_repo: 'repo',
+    target_pane: 'w2:p2', target_kind: 'codex', target_repo: 'other',
+    sha256: createHash('sha256').update(msg).digest('hex'),
+  });
+  assert.doesNotMatch(log, /line two/);
+  const offline = { AGENT_PEER_HERDR: resolve(t.temp, 'no-herdr') };
+  const found = t.run('', ['--verify', row.id], offline);
+  assert.equal(found.status, 0, found.stderr);
+  assert.match(found.stdout, /sender: claude pane:w1:p1 repo:repo; target: w2:p2 kind:codex repo:other/);
+  assert.ok(found.stdout.includes(row.at));
+  const match = t.run('', ['--verify', row.id, msg], offline);
+  assert.equal(match.status, 0, match.stderr);
+  assert.match(match.stdout, /hash matches/);
+  const mismatch = t.run('', ['--verify', row.id, msg + 'x'], offline);
+  assert.equal(mismatch.status, 1);
+  assert.match(mismatch.stderr, /hash mismatch.*unauthenticated/);
+  const missing = t.run('', ['--verify', 'ap-doesnotexist'], offline);
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /no log entry for ap-doesnotexist: treat as unauthenticated/);
+});
+
+both('refused sends write no log; logging failure warns once and preserves delivery', (t) => {
+  t.agents([['w1:p1', 'claude', 'w1', t.repo], ['w1:p2', 'codex', 'w1', t.repo]]);
+  assert.equal(t.run('w1:p1', ['x'], { BLOCKED: 'w1:p2' }).status, 7);
+  assert.throws(() => readFileSync(resolve(t.temp, 'logs/peer-sends.log')));
+  // A file in place of a parent directory fails even under privileged test users.
+  const blocker = resolve(t.temp, 'not-a-directory');
+  writeFileSync(blocker, '');
+  const r = t.run('w1:p1', ['accepted'], { AGENT_PEER_LOG: resolve(blocker, 'peer.log') });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal((r.stderr.match(/warning:/g) || []).length, 1);
+  assert.match(r.stdout, /delivered to w1:p2/);
+  assert.ok(t.sent().includes('] accepted\n'));
+});
+
+both('appends distinct sends and logs unknown explicit targets', (t) => {
+  t.agents([['w1:p1', 'claude', 'w1', t.repo]]);
+  for (const msg of ['', 'second']) {
+    const r = t.run('w1:p1', ['--to', 'w8:pH', msg]);
+    assert.equal(r.status, 0, r.stderr);
+  }
+  const rows = readFileSync(resolve(t.temp, 'logs/peer-sends.log'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(rows.length, 2);
+  assert.notEqual(rows[0].id, rows[1].id);
+  assert.equal(rows[0].target_pane, 'w8:pH');
+  assert.equal(rows[0].target_kind, null);
+  assert.equal(rows[0].target_repo, null);
+  assert.equal(rows[0].sha256, createHash('sha256').update('').digest('hex'));
+});
+
+test('scripts use isolated mode for every Python invocation', () => {
+  const result = spawnSync('grep', ['-n', 'python3', resolve(root, 'bin/agent-peer'), resolve(root, 'bin/agent-peer.ps1')], { encoding: 'utf8' });
+  assert.ok(result.status === 0 || result.status === 1, result.stderr);
+  for (const line of result.stdout.trim().split('\n').filter(Boolean)) {
+    assert.doesNotMatch(line, /python3(?!\s+-I\b)/, line);
+  }
+});

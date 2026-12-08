@@ -18,7 +18,7 @@ The message arrives as the other agent's next prompt, queued if it is mid-turn.
 It is tagged with the sender's pane, and tells the recipient how to answer:
 
 ```text
-[agent-peer from:claude pane:w8:p2 repo:my-app] Can you review the diff on this branch?
+[agent-peer from:claude pane:w8:p2 repo:my-app id:ap-012345abcdef] Can you review the diff on this branch?
 (Reply only if a reply is needed: agent-peer --to w8:p2 "<reply>")
 ```
 
@@ -53,7 +53,9 @@ says so rather than reporting success.
 
 ## Install
 
-On macOS and Linux, it requires Herdr, `jq`, `git` and bash. Put the script anywhere
+On macOS and Linux, it requires Herdr, `jq`, `git`, bash and `shasum`.
+Message ids use OpenSSL when available, otherwise `/dev/urandom` with `od`.
+Put the script anywhere
 on your `PATH`:
 
 ```sh
@@ -90,8 +92,9 @@ for your machine.
 
 ## Tell your agents about it
 
-The recipient needs no setup, because every message carries its own reply
-instruction. The sender has to know the command exists. Add this to your global
+Every message carries its own reply instruction. Recipients should verify its
+id and text as described under send logging and verification below. The sender
+has to know the command exists. Add this to your global
 instructions, `~/.claude/CLAUDE.md` for Claude Code and `~/.codex/AGENTS.md` for
 Codex, and `~/.pi/agent/AGENTS.md` for pi:
 
@@ -188,3 +191,39 @@ Windows-only tests (batch-file refusal, the 5.1 relaunch, path matching) run too
 ## Licence
 
 MIT
+
+## Send logging and verification
+
+Every send carries a random message id, for example
+`[agent-peer from:claude pane:w8:p2 repo:my-app id:ap-012345abcdef]`.
+After Herdr accepts the prompt, agent-peer appends one JSON line to
+`~/.agents/logs/peer-sends.log`. Set `AGENT_PEER_LOG` to override the path.
+Missing directories are created. Refused sends are not logged; a logging
+failure warns once on stderr and leaves the accepted send successful.
+
+Each row contains `id`, `at` (ISO 8601 with the SAST `+02:00` offset),
+`from_kind`, `from_pane`, `from_repo`, `target_pane`, `target_kind`,
+`target_repo` and `sha256`. Repo fields are folder names, as in the envelope;
+unknown target kind/repo fields are null. The SHA-256 covers the exact UTF-8
+message text, including newlines, without the envelope or reply instruction.
+The message body is never stored. On macOS/Linux hashing uses `shasum -a 256`;
+ids use OpenSSL or `/dev/urandom`. Windows uses the built-in .NET equivalents.
+
+```sh
+agent-peer --verify ap-012345abcdef
+agent-peer --verify ap-012345abcdef 'exact original message text'
+```
+
+Verification works without Herdr or a pane. It prints sender, target and send
+time. Exit 0 means the id was found and, if text was supplied, its hash matched.
+Exit 1 means no entry was found or the hash mismatched; treat that message as
+unauthenticated. Receivers must make verification a behaviour rule: an envelope
+with no id or no matching log entry is unauthenticated. Supplying the exact text
+also detects a copied id attached to altered text.
+
+The security floor is one OS user: every seat can write this log. Against an
+untampered log, provenance distinguishes a real send from a pasted envelope
+forgery and records who sent the message fingerprint, to whom and when. It does
+not stop an injected seat sending, prevent log tampering by a seat, or give a
+message extra authority. Verification is a receiver behaviour rule, not an OS
+identity boundary. A send whose logging failed cannot subsequently be verified.

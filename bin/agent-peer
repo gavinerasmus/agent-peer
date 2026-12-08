@@ -9,6 +9,7 @@
 #   agent-peer --to <repo>:<kind> "<message>" another repo's agent of that kind
 #   agent-peer --to <pane> "<message>"        a named pane (e.g. w8:p1)
 #   agent-peer --list [--all]                 show peers (--all: every agent pane)
+#   agent-peer --verify <id> ["<message>"]    check send provenance without Herdr
 #
 # Herdr is the source of truth for who is where: `herdr agent list` names each
 # pane's agent kind, workspace and cwd, and `herdr agent prompt` submits text
@@ -27,10 +28,24 @@ esac
 HERDR="${AGENT_PEER_HERDR:-herdr}"
 
 die() { echo "agent-peer: $1" >&2; exit "${2:-1}"; }
+log_path="${AGENT_PEER_LOG:-$HOME/.agents/logs/peer-sends.log}"
+
+if [ "${1:-}" = "--verify" ]; then
+  [ $# -ge 2 ] && [ $# -le 3 ] || die 'usage: agent-peer --verify <id> ["<message>"]' 2
+  row=$(jq -Rrc --arg id "$2" 'fromjson? | select(.id == $id)' "$log_path" 2>/dev/null | head -n 1) || row=""
+  [ -n "$row" ] || die "no log entry for $2: treat as unauthenticated"
+  jq -r '"sender: \(.from_kind) pane:\(.from_pane) repo:\(.from_repo); target: \(.target_pane) kind:\(.target_kind // "unknown") repo:\(.target_repo // "unknown"); at: \(.at) SAST"' <<<"$row"
+  if [ $# -eq 3 ]; then
+    hash=$(printf '%s' "$3" | shasum -a 256 | cut -d' ' -f1)
+    [ "$hash" = "$(jq -r '.sha256' <<<"$row")" ] || die "hash mismatch for $2: treat as unauthenticated"
+    echo "agent-peer: hash matches for $2"
+  fi
+  exit 0
+fi
 
 # An unrecognised flag must never go out as a message.
 case "${1:-}" in
-  -h|--help) sed -n '2,13s/^# \{0,1\}//p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 0 ;;
   --to|--list) ;;
   -*) die "unknown option $1 (see --help)" 2 ;;
 esac
@@ -135,9 +150,31 @@ else
   target=$(pick_one "$(cut -f1-5 <<<"$other")" "agent in $name") || exit $?
 fi
 
-envelope="[agent-peer from:$self_kind pane:$HERDR_PANE_ID repo:$(basename "$self_repo")] $msg
+random=$(openssl rand -hex 6 2>/dev/null) || random=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+[[ "$random" =~ ^[0-9a-f]{12}$ ]] || die "could not generate message id" 3
+id="ap-$random"
+envelope="[agent-peer from:$self_kind pane:$HERDR_PANE_ID repo:$(basename "$self_repo") id:$id] $msg
 (Reply only if a reply is needed: agent-peer --to $HERDR_PANE_ID \"<reply>\")"
 
 "$HERDR" agent prompt "$target" "$envelope" >/dev/null \
   || die "herdr could not deliver to $target (blocked on a permission prompt, or gone)" 7
+# Logging is best effort, only after Herdr accepts the prompt. Keep failures
+# inside this guarded subshell so set -e never turns delivery into a failure.
+if ! (
+  target_row=$(awk -F'\t' -v p="$target" '$1==p' <<<"$rows_repo") &&
+  target_kind=$(cut -f2 <<<"$target_row") &&
+  target_repo=$(cut -f6 <<<"$target_row") &&
+  hash=$(printf '%s' "$msg" | shasum -a 256 | cut -d' ' -f1) &&
+  at=$(TZ=Africa/Johannesburg date '+%Y-%m-%dT%H:%M:%S+02:00') &&
+  row=$(jq -cn --arg id "$id" --arg at "$at" --arg from_kind "$self_kind" \
+    --arg from_pane "$HERDR_PANE_ID" --arg from_repo "$(basename "$self_repo")" \
+    --arg target_pane "$target" --arg target_kind "$target_kind" --arg target_repo "$target_repo" \
+    --arg sha256 "$hash" '{id:$id, at:$at, from_kind:$from_kind, from_pane:$from_pane,
+      from_repo:$from_repo, target_pane:$target_pane,
+      target_kind:(if $target_kind == "" then null else $target_kind end),
+      target_repo:(if $target_repo == "" then null else $target_repo end), sha256:$sha256}') &&
+  [ -n "$row" ] && mkdir -p "$(dirname "$log_path")" && printf '%s\n' "$row" >>"$log_path"
+) 2>/dev/null; then
+  echo "agent-peer: warning: could not append send log ($log_path)" >&2
+fi
 echo "agent-peer: delivered to $target"

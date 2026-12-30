@@ -1,12 +1,59 @@
 name: test
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# Each main commit gets its own group so its run is never cancelled; PR runs supersede per ref.
+concurrency:
+  group: test-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        # Skips the tests only when every changed path is Markdown or LICENSE.
+        # Any doubt (API error, no or 300+ files, new branch, forced push) runs them.
+        run: |
+          code=true
+          if [ -n "$BASE" ] && [ "$BASE" != 0000000000000000000000000000000000000000 ] &&
+            out=$(gh api "repos/$REPO/compare/$BASE...$HEAD" \
+              --jq '.status, (.files | length), (.files[] | .filename, (.previous_filename // empty))'); then
+            status=$(sed -n 1p <<<"$out")
+            count=$(sed -n 2p <<<"$out")
+            paths=$(sed 1,2d <<<"$out")
+            if [ "$count" -gt 0 ] && [ "$count" -lt 300 ] &&
+              { [ "$EVENT" = pull_request ] || [ "$status" = ahead ]; } &&
+              ! grep -qvE '(\.md|(^|/)LICENSE)$' <<<"$paths"; then
+              code=false
+            fi
+          fi
+          echo "code=$code" | tee -a "$GITHUB_OUTPUT"
+
   test:
+    needs: changes
+    # Also runs if the changes job failed or gave no answer.
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

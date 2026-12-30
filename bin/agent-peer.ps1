@@ -107,6 +107,10 @@ if ($first -ceq '--verify') {
   } catch { $entry = $null }
   if ($null -eq $entry) { die "no log entry for ${id}: treat as unauthenticated" }
   Write-Output "sender: $($entry.from_kind) pane:$($entry.from_pane) repo:$($entry.from_repo); target: $($entry.target_pane) kind:$($entry.target_kind) repo:$($entry.target_repo); at: $($entry.at) SAST"
+  $checked = $entry.PSObject.Properties['sender_check']
+  if ($null -eq $checked) { Write-Output 'agent-peer: sender pane was not checked (older send)' }
+  elseif ($checked.Value -is [string] -and $checked.Value -ceq 'verified') { Write-Output 'agent-peer: sender pane was verified at send time' }
+  else { die "sender pane was not verified for ${id}: treat as unauthenticated" }
   if ($argv.Count -eq 3) {
     if ((Message-Hash ([string]$argv[2])) -cne $entry.sha256) { die "hash mismatch for ${id}: treat as unauthenticated" }
     Write-Output "agent-peer: hash matches for $id"
@@ -243,6 +247,36 @@ if ($first -ceq '--to') {
 if ($rest.Count -ne 1) { die 'usage: agent-peer [--to <pane|kind|repo[:kind]>] "<message>" | --list [--all]' 2 }
 $msg = [string]$rest[0]
 
+# Any caller can set HERDR_PANE_ID, so check it against our own ancestry: the
+# nearest ancestor that is an agent pane's shell is the pane we really run in.
+# Keep only the PIDs: process-info also carries command lines, which may hold secrets.
+$senderCheck = 'unverified'
+$ancestors = [System.Collections.Generic.List[string]]::new()
+try {
+  $process = Get-Process -Id $PID
+  while ($process -and $process.Id -gt 1 -and -not $ancestors.Contains([string]$process.Id)) {
+    $ancestors.Add([string]$process.Id)
+    $process = $process.Parent
+  }
+} catch { }  # A parent we may not inspect ends the walk.
+$shells = @{}
+foreach ($r in $rows) {
+  try {
+    $info = & $HERDR pane process-info --pane $r.pane 2>$null
+    if ($LASTEXITCODE -ne 0) { continue }
+    $shell = [string](ConvertFrom-Json -InputObject (@($info) -join "`n")).result.process_info.shell_pid
+  } catch { continue }
+  # Where panes share a shell PID, the claimed one wins.
+  if ($shell -cmatch '^[0-9]+$' -and (-not $shells.ContainsKey($shell) -or $r.pane -ceq $paneId)) { $shells[$shell] = $r.pane }
+}
+$actual = ''
+foreach ($a in $ancestors) {
+  if ($shells.ContainsKey($a)) { $actual = $shells[$a]; break }
+}
+if ($actual -ceq $paneId) { $senderCheck = 'verified' }
+elseif ($actual) { die "HERDR_PANE_ID claims pane $paneId but this process runs in pane $actual; not sent" 8 }
+else { [Console]::Error.WriteLine("agent-peer: warning: could not verify that this process runs in pane $paneId; sending marked sender:unverified") }
+
 if (-not $target) {
   # Claude and Codex pair with each other; otherwise any other kind, then anyone.
   $pair = ''
@@ -287,7 +321,9 @@ if (-not $target) {
 # Joined with a single LF, never CRLF: no here-string, whose line endings
 # follow the file's.
 $id = 'ap-' + [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(6)).ToLowerInvariant()
-$envelope = "[agent-peer from:$($self.kind) pane:$paneId repo:$([System.IO.Path]::GetFileName($self.repo)) id:$id] $msg" +
+$mark = ''
+if ($senderCheck -cne 'verified') { $mark = ' sender:unverified' }
+$envelope = "[agent-peer from:$($self.kind) pane:$paneId repo:$([System.IO.Path]::GetFileName($self.repo)) id:$id$mark] $msg" +
   "`n" + "(Reply only if a reply is needed: agent-peer --to $paneId `"<reply>`")"
 
 & $HERDR agent prompt $target $envelope > $null
@@ -301,6 +337,7 @@ try {
     from_kind = $self.kind; from_pane = $paneId; from_repo = $self.repoName
     target_pane = $target; target_kind = $targetKind; target_repo = $targetRepo
     sha256 = Message-Hash $msg
+    sender_check = $senderCheck
   } | ConvertTo-Json -Compress
   $fullPath = [System.IO.Path]::GetFullPath($logPath)
   [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($fullPath)) > $null

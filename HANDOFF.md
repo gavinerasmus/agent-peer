@@ -15,6 +15,9 @@ check a message against the local send log. See [README.md](README.md).
   29 passed, 0 failed, 0 skipped. [verified 2026-12-30]
 - On a machine without `pwsh`, local `npm test` skips the PowerShell tests:
   13 passed, 0 failed, 16 skipped. [verified 2026-12-30]
+- **Held, NOT live:** the sender pane check (branch `verify-sender-pane`) is in a
+  draft PR awaiting the home coordinator's approval. `main` and every running
+  agent still take the sender pane from `HERDR_PANE_ID`. [2026-12-30]
 - Broken: [issue #2](https://github.com/gavinerasmus/agent-peer/issues/2) reports
   that Codex on Windows cannot use agent-peer. Open since 22 Oct 2026 20:50 SAST,
   not started, cause not confirmed. [verified 2026-12-30]
@@ -53,6 +56,12 @@ never switch branches in that checkout, and treat a pull there as a release.
 - [home coordinator, 2026-12-30] Any change to how agents message needs a held,
   reviewed PR that the coordinator approves, because a merge and pull reaches
   every running agent.
+- [2026-12-30, proposed in the held PR] A send checks `HERDR_PANE_ID` against the
+  caller's parent processes: another pane's shell means exit 8; no answer means
+  deliver, marked `sender:unverified`, and `--verify` fails it. Rejected: always
+  refusing when unknown (sandboxed and daemon-run tools, and some Windows setups,
+  may land there and would be cut off); trusting `herdr pane current` (it repeats
+  `HERDR_PANE_ID` back).
 - [2026-12-30] CI keeps both operating systems on PRs and `main`, with no reduced
   PR lane: the PowerShell version needs Windows and the suite takes about a
   minute.
@@ -69,6 +78,37 @@ never switch branches in that checkout, and treat a pull there as a release.
   folder missing from Codex's `PATH`, Herdr refusing access from the Codex
   sandbox, and an inherited pane id that Herdr does not recognise. Fixing it may
   mean code, setup documentation or both.
+
+## Issue #2: draft reply (DRAFT, not posted; for Gavin to post)
+
+Hi Tom, thanks for the clear report, and sorry for the slow reply. I read it as
+three separate problems: the script folder is missing from Codex's PATH, Herdr
+refuses the connection from inside the Codex sandbox, and Herdr does not list the
+pane id that Codex inherits. We have not reproduced any of them yet. It would help
+to know two things: 1. Does `herdr agent list` run in that Codex pane show the
+pane at all? 2. Was the Herdr server started from an administrator terminal?
+
+## Issue #2: fix plan
+
+Confirmed from the code only: agent-peer exits 3 when `herdr agent list` fails or
+does not include `HERDR_PANE_ID`, and it relies on `PATH` to be found. Everything
+below about Codex and Windows is the reporter's observation and needs reproducing.
+
+1. **PATH.** Reproduce: compare the user `PATH` with the one inside Codex, after
+   restarting Codex and Herdr. Likely fix: setup documentation (processes started
+   before the `PATH` change keep the old one; Codex may also filter it).
+2. **Sandbox access to an elevated Herdr server.** The reported error text asks
+   for the server to be restarted with `--allow-unelevated-clients`. Reproduce
+   with an elevated and an ordinary server, inside and outside the sandbox.
+   Likely fix: document a supported setup (ordinary server, or approved execution
+   outside the sandbox). No agent-peer code change expected.
+3. **Pane not in the detected agent list.** Reproduce: record `herdr agent list`
+   and the inherited `HERDR_PANE_ID` in a Codex pane. Find out whether Herdr
+   fails to detect Codex there or the id is stale. The fix depends on which.
+
+The sender check does not fix any of these: a pane Herdr does not list still fails
+as before. Once 3 is fixed, check whether Codex sends on Windows come out verified
+or `sender:unverified`.
 - The limits of `--verify` are in the README. Open agent-peer follow-ups are kept in
   the private incident register, `~/.agents/security/incident-register.md`.
 - Did anyone from another model provider review the send-log change? No evidence
@@ -85,10 +125,12 @@ never switch branches in that checkout, and treat a pull there as a release.
 
 # NEXT STEPS
 
-1. Issue #2: reproduce on Windows with Codex. Not started. A fix changes
+1. Sender check PR: home coordinator reviews and approves or rejects it. Merging
+   and pulling the main checkout releases it to every agent.
+2. Issue #2: reproduce on Windows with Codex. Not started. A fix changes
    messaging behaviour, so it goes in a held PR for review and approval.
-2. Decide whether the send-log change still needs an independent review.
-3. Work through the open agent-peer follow-ups in the private incident register
+3. Decide whether the send-log change still needs an independent review.
+4. Work through the open agent-peer follow-ups in the private incident register
    (held PR, as above).
 
 Closed: PowerShell coverage (run 48031230626, above). Receiver rule: the global
@@ -100,6 +142,8 @@ Closed: PowerShell coverage (run 48031230626, above). Receiver rule: the global
 Remove the `agent-peer` symlink or `PATH` entry and the peer lines in each agent's
 global instructions. To undo only the send log, revert `3abf317` through a held
 PR. Existing log rows hold fingerprints and metadata; keep or delete them.
+To undo the sender check after it is released, revert its PR and update the main
+checkout. Rows with `sender_check` stay readable by the older `--verify`.
 
 ## global-standards-v1 (30 Dec 2026)
 

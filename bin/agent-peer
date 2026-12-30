@@ -35,6 +35,11 @@ if [ "${1:-}" = "--verify" ]; then
   row=$(jq -Rrc --arg id "$2" 'fromjson? | select(.id == $id)' "$log_path" 2>/dev/null | head -n 1) || row=""
   [ -n "$row" ] || die "no log entry for $2: treat as unauthenticated"
   jq -r '"sender: \(.from_kind) pane:\(.from_pane) repo:\(.from_repo); target: \(.target_pane) kind:\(.target_kind // "unknown") repo:\(.target_repo // "unknown"); at: \(.at) SAST"' <<<"$row"
+  case $(jq -r 'if has("sender_check") | not then "none" elif .sender_check == "verified" then "verified" else "unverified" end' <<<"$row") in
+    verified) echo "agent-peer: sender pane was verified at send time" ;;
+    none) echo "agent-peer: sender pane was not checked (older send)" ;;
+    *) die "sender pane was not verified for $2: treat as unauthenticated" ;;
+  esac
   if [ $# -eq 3 ]; then
     hash=$(printf '%s' "$3" | shasum -a 256 | cut -d' ' -f1)
     [ "$hash" = "$(jq -r '.sha256' <<<"$row")" ] || die "hash mismatch for $2: treat as unauthenticated"
@@ -114,6 +119,30 @@ fi
 [ $# -eq 1 ] || die "usage: agent-peer [--to <pane|kind|repo[:kind]>] \"<message>\" | --list [--all]" 2
 msg="$1"
 
+# Any caller can set HERDR_PANE_ID, so check it against our own ancestry: the
+# nearest ancestor that is an agent pane's shell is the pane we really run in.
+# Keep only the PIDs: process-info also carries command lines, which may hold secrets.
+sender_check=unverified
+ancestors=$(ps -axo pid=,ppid= 2>/dev/null | awk -v c="$$" \
+  '{parent[$1]=$2} END {while (c>1 && !(c in seen)) {seen[c]=1; print c; c=parent[c]}}') || ancestors=""
+shells=""
+while IFS=$'\t' read -r pane _; do
+  pid=$("$HERDR" pane process-info --pane "$pane" </dev/null 2>/dev/null |
+    jq -r '.result.process_info.shell_pid' 2>/dev/null) || continue
+  [[ "$pid" =~ ^[0-9]+$ ]] && shells+="$pid $pane"$'\n'
+done <<<"$rows"
+# Where panes share a shell PID, the claimed one wins.
+actual=$(awk -v me="$HERDR_PANE_ID" \
+  'NR==FNR {if (NF==2 && (!($1 in pane) || $2==me)) pane[$1]=$2; next} $1 in pane {print pane[$1]; exit}' \
+  <(printf '%s' "$shells") <(printf '%s\n' "$ancestors"))
+if [ "$actual" = "$HERDR_PANE_ID" ]; then
+  sender_check=verified
+elif [ -n "$actual" ]; then
+  die "HERDR_PANE_ID claims pane $HERDR_PANE_ID but this process runs in pane $actual; not sent" 8
+else
+  echo "agent-peer: warning: could not verify that this process runs in pane $HERDR_PANE_ID; sending marked sender:unverified" >&2
+fi
+
 if [ -z "$target" ]; then
   # Claude and Codex pair with each other; otherwise any other kind, then anyone.
   case "$self_kind" in claude) pair=codex ;; codex) pair=claude ;; *) pair="" ;; esac
@@ -153,7 +182,9 @@ fi
 random=$(openssl rand -hex 6 2>/dev/null) || random=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 [[ "$random" =~ ^[0-9a-f]{12}$ ]] || die "could not generate message id" 3
 id="ap-$random"
-envelope="[agent-peer from:$self_kind pane:$HERDR_PANE_ID repo:$(basename "$self_repo") id:$id] $msg
+mark=""
+[ "$sender_check" = verified ] || mark=" sender:unverified"
+envelope="[agent-peer from:$self_kind pane:$HERDR_PANE_ID repo:$(basename "$self_repo") id:$id$mark] $msg
 (Reply only if a reply is needed: agent-peer --to $HERDR_PANE_ID \"<reply>\")"
 
 "$HERDR" agent prompt "$target" "$envelope" >/dev/null \
@@ -169,10 +200,11 @@ if ! (
   row=$(jq -cn --arg id "$id" --arg at "$at" --arg from_kind "$self_kind" \
     --arg from_pane "$HERDR_PANE_ID" --arg from_repo "$(basename "$self_repo")" \
     --arg target_pane "$target" --arg target_kind "$target_kind" --arg target_repo "$target_repo" \
-    --arg sha256 "$hash" '{id:$id, at:$at, from_kind:$from_kind, from_pane:$from_pane,
+    --arg sha256 "$hash" --arg sender_check "$sender_check" '{id:$id, at:$at, from_kind:$from_kind, from_pane:$from_pane,
       from_repo:$from_repo, target_pane:$target_pane,
       target_kind:(if $target_kind == "" then null else $target_kind end),
-      target_repo:(if $target_repo == "" then null else $target_repo end), sha256:$sha256}') &&
+      target_repo:(if $target_repo == "" then null else $target_repo end), sha256:$sha256,
+      sender_check:$sender_check}') &&
   [ -n "$row" ] && mkdir -p "$(dirname "$log_path")" && printf '%s\n' "$row" >>"$log_path"
 ) 2>/dev/null; then
   echo "agent-peer: warning: could not append send log ($log_path)" >&2

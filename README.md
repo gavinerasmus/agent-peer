@@ -56,8 +56,9 @@ says so rather than reporting success.
 `HERDR_PANE_ID` can be set by whoever runs the command, so each send checks it.
 `agent-peer` walks its own parent processes and asks Herdr for the shell process
 id of each agent pane (`herdr pane process-info`). The nearest parent that is a
-pane's shell is the pane the command really runs in. Only process ids are read;
-command lines are never printed or stored.
+pane's shell is the pane the command really runs in. If two panes report that
+same shell process id, neither is chosen: the pane cannot be told. Only process
+ids are read; command lines are never printed or stored.
 
 - **It matches the claimed pane:** the send is verified and looks as above.
 - **It is another pane:** nothing is sent or logged, and the exit code is 8. The
@@ -74,12 +75,13 @@ fails, and a command with no pane shell among its parents, as can happen with
 tools run by a daemon. A macOS sandbox that blocks `ps` lands here too. Treat an
 unverified message as unauthenticated.
 
-**Windows with Git Bash:** a send run from a Git Bash shell, which is how Claude
-Code runs commands, comes out `sender:unverified`, and a wrong `HERDR_PANE_ID` is
-not refused there. Git Bash starts the script in a way that breaks the Windows
-parent chain before it hands off to PowerShell. So `--verify` exits 1 for those
-messages. PowerShell run directly (Codex, pi) does not go through Git Bash; the
-tests cover it against a fake Herdr, not yet a real one on Windows.
+**Windows with Git Bash (accepted known limit):** a send run from a Git Bash
+shell, which is how Claude Code runs commands, comes out `sender:unverified`,
+and a wrong `HERDR_PANE_ID` is not refused there. Git Bash starts the script in
+a way that breaks the Windows parent chain before it hands off to PowerShell. So
+`--verify` exits 1 for those messages. PowerShell run directly (Codex, pi) does
+not go through Git Bash; the tests cover it against a fake Herdr, not yet a real
+one on Windows.
 
 `--list`, `--help` and `--verify` do no process check. A send from a pane that
 Herdr does not list as an agent still fails with exit 3.
@@ -236,7 +238,8 @@ failure warns once on stderr and leaves the accepted send successful.
 
 Each row contains `id`, `at` (ISO 8601 with the SAST `+02:00` offset),
 `from_kind`, `from_pane`, `from_repo`, `target_pane`, `target_kind`,
-`target_repo`, `sha256` and `sender_check` (`verified` or `unverified`). Repo fields are folder names, as in the envelope;
+`target_repo`, `sha256` and `sender_check` (`verified` or `unverified`). Repo
+fields are folder names, as in the envelope, with control characters removed;
 unknown target kind/repo fields are null. The SHA-256 covers the exact UTF-8
 message text, including newlines, without the envelope or reply instruction.
 The message body is never stored. On macOS/Linux hashing uses `shasum -a 256`;
@@ -245,17 +248,26 @@ ids use OpenSSL or `/dev/urandom`. Windows uses the built-in .NET equivalents.
 ```sh
 agent-peer --verify ap-012345abcdef
 agent-peer --verify ap-012345abcdef 'exact original message text'
+agent-peer --verify ap-012345abcdef 'exact original message text' --for w8:p1
 ```
 
 Verification works without Herdr or a pane. It prints sender, target, send time
-and the result of the [sender check](#sender-check). Exit 0 means the id was
-found, the sender was not marked unverified and, if text was supplied, its hash
-matched. Exit 1 means no entry was found, the hash mismatched or the sender was
-not verified (any `sender_check` value other than `verified`); treat that message
-as unauthenticated. A row from before the check existed has no `sender_check`: it
-says the sender was not checked and exits as it did before. Receivers must make verification a behaviour rule: an envelope
-with no id or no matching log entry is unauthenticated. Supplying the exact text
-also detects a copied id attached to altered text.
+and the result of the [sender check](#sender-check), with control characters
+removed from every logged field. It then compares the row's target pane with your
+own (`HERDR_PANE_ID`), so a real id copied into a message to another pane does
+not pass. To check on another pane's behalf, end the command with `--for <pane>`;
+the output then names that pane. With neither, it says the target was not
+checked.
+
+Exit 0 means the id was found, the sender was not marked unverified, the text, if
+supplied, matched its hash, and the target, if a pane was known, matched. Exit 1
+means one of these failed: no entry, a hash mismatch, a sender not verified (any
+`sender_check` value other than `verified`) or a different target pane; treat
+that message as unauthenticated. Exit 2 is a usage error. A row from before the
+sender check existed has no `sender_check`: it says the sender was not checked,
+and that alone does not fail it. Receivers must make verification a behaviour
+rule: an envelope with no id or no matching log entry is unauthenticated.
+Supplying the exact text also detects a copied id attached to altered text.
 
 The security floor is one OS user: every seat can write this log. Against an
 untampered log, provenance distinguishes a real send from a pasted envelope
@@ -265,4 +277,5 @@ message extra authority. Verification is a receiver behaviour rule, not an OS
 identity boundary. All agents run as one OS user, so a process that can write the
 log, replace the Herdr binary through `AGENT_PEER_HERDR` or drive another pane can
 still forge a message: the sender check stops a wrong or overridden
-`HERDR_PANE_ID`, not a hostile process with that user's rights. A send whose logging failed cannot subsequently be verified.
+`HERDR_PANE_ID`, not a hostile process with that user's rights. A send whose
+logging failed cannot subsequently be verified.

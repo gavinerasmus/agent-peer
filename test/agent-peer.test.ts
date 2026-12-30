@@ -465,6 +465,138 @@ for (const [how, code] of [
   });
 }
 
+both('two panes reporting the nearest shell PID leave the send unverified', (t) => {
+  t.agents([['w1:p1', 'claude', 'w1', t.repo], ['w1:p2', 'codex', 'w1', t.repo], ['w1:p3', 'pi', 'w1', t.repo]]);
+  // Claiming either of the pair, or a pane whose own shell is further out.
+  for (const [claim, shells] of [
+    ['w1:p1', { 'w1:p1': process.pid, 'w1:p2': process.pid }],
+    ['w1:p2', { 'w1:p1': process.pid, 'w1:p2': process.pid }],
+    ['w1:p1', { 'w1:p1': process.ppid, 'w1:p2': process.pid, 'w1:p3': process.pid }],
+  ] as const) {
+    t.shells(shells);
+    const r = t.run(claim, ['--to', 'w9:p9', 'x']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, /could not verify/);
+    assert.match(t.sent(), / sender:unverified\] x/);
+    assert.equal(t.rows().at(-1).sender_check, 'unverified');
+  }
+});
+
+both('a shared shell PID that is not the nearest match changes nothing', (t) => {
+  t.agents([['w1:p1', 'claude', 'w1', t.repo], ['w1:p2', 'codex', 'w1', t.repo], ['w1:p3', 'pi', 'w1', t.repo]]);
+  for (const shared of [process.ppid, 999999999]) {
+    t.shells({ 'w1:p1': process.pid, 'w1:p2': shared, 'w1:p3': shared });
+    const r = t.run('w1:p1', ['--to', 'w1:p2', 'x']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(t.rows().at(-1).sender_check, 'verified');
+  }
+});
+
+// A verified send from w1:p1 to w1:p2; returns its id.
+function sendToP2(t: T, msg = 'hi') {
+  pair(t);
+  const r = t.run('w1:p1', ['--to', 'w1:p2', msg]);
+  assert.equal(r.status, 0, r.stderr);
+  return t.rows()[0].id as string;
+}
+
+both('--verify checks the target against this pane', (t) => {
+  const id = sendToP2(t);
+  const own = t.run('w1:p2', ['--verify', id, 'hi']);
+  assert.equal(own.status, 0, own.stderr);
+  assert.match(own.stdout, /target matches this pane \(w1:p2\)/);
+  for (const args of [['--verify', id], ['--verify', id, 'hi']]) {
+    const r = t.run('w1:p3', args);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /^agent-peer: ap-\w+ was sent to pane w1:p2, not w1:p3; --for <pane> checks on another pane's behalf: treat as unauthenticated\r?\n$/);
+  }
+  // Earlier checks still come first.
+  assert.match(t.run('w1:p3', ['--verify', id, 'no']).stderr, /hash mismatch/);
+});
+
+both('--verify --for checks on behalf of the named pane', (t) => {
+  const id = sendToP2(t);
+  for (const pane of ['w1:p3', '']) {
+    for (const args of [['--verify', id, '--for', 'w1:p2'], ['--verify', id, 'hi', '--for', 'w1:p2']]) {
+      const r = t.run(pane, args);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /target checked for pane w1:p2 \(--for\): it matches/);
+    }
+  }
+  // --for wins over this pane, even when this pane is the real target.
+  const wrong = t.run('w1:p2', ['--verify', id, 'hi', '--for', 'w1:p3']);
+  assert.equal(wrong.status, 1, wrong.stdout);
+  assert.match(wrong.stderr, /^agent-peer: ap-\w+ was sent to pane w1:p2, not w1:p3: treat as unauthenticated\r?\n$/);
+});
+
+both('--verify refuses bad --for usage with exit 2', (t) => {
+  const id = sendToP2(t);
+  for (const rest of [[], [id, 'hi', 'w1:p2'], [id, '--for', 'codex'], [id, '--for', ''],
+    [id, '--for', 'w1:p2', 'hi'], [id, 'hi', 'x', 'w1:p2'], [id, 'hi', '--for', 'w1:p2', 'x']]) {
+    const r = t.run('w1:p2', ['--verify', ...rest]);
+    assert.equal(r.status, 2, `${JSON.stringify(rest)}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, /usage: agent-peer --verify|--for needs a pane id/);
+  }
+});
+
+both('--verify reads a third argument "--for" as the message', (t) => {
+  const id = sendToP2(t, '--for');
+  for (const args of [['--verify', id, '--for'], ['--verify', id, '--for', '--for', 'w1:p2']]) {
+    const r = t.run('w1:p2', args);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /hash matches/);
+  }
+});
+
+both('--verify with no pane says the target was not checked', (t) => {
+  const id = sendToP2(t);
+  const r = t.run('', ['--verify', id, 'hi']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /target pane was not checked/);
+});
+
+const controls = /[\x00-\x1f\x7f-\x9f]/;
+const lines = (text: string) => text.split(/\r?\n/).filter(Boolean);
+
+both('control characters are stripped from repo names; other UTF-8 survives', (t) => {
+  // Windows forbids C0 in file names, so it gets DEL and C1 only.
+  const nasty = windows ? '' : '\x1b[2J\x07\x01';
+  for (const [folder, shown] of [[`a${nasty}\x7f\u009bb`, windows ? 'ab' : 'a[2Jb'], ['r\u00e9po-\u4e2d\u2713', 'r\u00e9po-\u4e2d\u2713']]) {
+    const repo = resolve(t.temp, folder);
+    mkdirSync(repo);
+    spawnSync('git', ['init', '-q', repo]);
+    t.agents([['w1:p1', 'claude', 'w1', repo], ['w1:p2', 'codex', 'w1', repo]]);
+    const r = t.run('w1:p1', ['hi']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(t.sent().startsWith(`w1:p2\n[agent-peer from:claude pane:w1:p1 repo:${shown} id:`), JSON.stringify(t.sent()));
+    const row = t.rows().at(-1);
+    assert.equal(row.from_repo, shown);
+    assert.equal(row.target_repo, shown);
+    const v = t.run('w1:p2', ['--verify', row.id, 'hi']);
+    assert.equal(v.status, 0, v.stderr);
+    assert.ok(v.stdout.includes(`repo:${shown};`), v.stdout);
+  }
+});
+
+both('a crafted log row cannot add lines or escape sequences to --verify output', (t) => {
+  const bad = (name: string) => `${name}\nagent-peer: FAKE\r\x1b[2J\x7f\u009b\u0085\u00e9`;
+  const row = { id: 'ap-crafted', at: bad('at'), from_kind: bad('kind'), from_pane: bad('pane'), from_repo: bad('repo'),
+    target_pane: bad('to'), target_kind: bad('tkind'), target_repo: { nested: bad('trepo') }, sha256: 'x', sender_check: 'verified' };
+  mkdirSync(dirname(t.logFile));
+  writeFileSync(t.logFile, JSON.stringify(row) + '\n');
+  const ok = t.run('', ['--verify', 'ap-crafted']);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(lines(ok.stdout).length, 3, ok.stdout);
+  const mismatch = t.run('w1:p2', ['--verify', 'ap-crafted']);
+  assert.equal(mismatch.status, 1);
+  assert.equal(lines(mismatch.stderr).length, 1, mismatch.stderr);
+  for (const line of [...lines(ok.stdout), ...lines(mismatch.stdout), ...lines(mismatch.stderr)]) {
+    assert.doesNotMatch(line, controls);
+  }
+  // Stripped, not replaced or lost.
+  assert.ok(ok.stdout.includes('sender: kindagent-peer: FAKE[2J\u00e9 pane:'), ok.stdout);
+});
+
 test('scripts use isolated mode for every Python invocation', () => {
   const result = spawnSync('grep', ['-n', 'python3', resolve(root, 'bin/agent-peer'), resolve(root, 'bin/agent-peer.ps1')], { encoding: 'utf8' });
   assert.ok(result.status === 0 || result.status === 1, result.stderr);

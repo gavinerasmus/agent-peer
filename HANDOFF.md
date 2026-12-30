@@ -13,15 +13,21 @@ check a message against the local send log. See [README.md](README.md).
 - CI run 48031230626 on `3abf317` was green and ran the PowerShell tests on both
   runners: Ubuntu 26 passed, 0 failed, 3 skipped (Windows-only tests); Windows
   29 passed, 0 failed, 0 skipped. [verified 2026-12-30]
-- On a machine without `pwsh`, local `npm test` skips the PowerShell tests:
-  13 passed, 0 failed, 16 skipped. [verified 2026-12-30]
-- **Held, NOT live:** the sender pane check (branch `verify-sender-pane`) is in a
-  draft PR awaiting the home coordinator's approval. `main` and every running
-  agent still take the sender pane from `HERDR_PANE_ID`. [2026-12-30]
-- In the held PR, sends run from a Git Bash shell on Windows (Claude Code) come
-  out `sender:unverified`, so `--verify` fails them and a wrong pane id is not
-  refused. Seen in CI run 52811282207; tests now pin it. Not checked against a
-  real Herdr on Windows. [2026-12-30]
+- At `3abf317`, on a machine without `pwsh`, local `npm test` skips the
+  PowerShell tests: 13 passed, 0 failed, 16 skipped. [verified 2026-12-30]
+- **The sender pane check (PR #4, branch `verify-sender-pane`) is not live until
+  the main checkout is updated.** Merging it does not release it. Until that
+  update, running agents take the sender pane from `HERDR_PANE_ID` and
+  `--verify` does not check the target. [2026-12-30]
+- Merge of PR #4 is approved by the home coordinator, subject to a re-check and
+  green CI. Going live is a separate approval, not yet given. [2026-12-30]
+- With the sender check, sends run from a Git Bash shell on Windows (Claude Code)
+  come out `sender:unverified`, so `--verify` fails them and a wrong pane id is
+  not refused. Seen in CI run 52811282207; tests pin it. Not checked against a
+  real Herdr on Windows. The home coordinator accepted this as a known limit on
+  30 Dec 2026. [2026-12-30]
+- pi independently reviewed `3abf317` and PR #4 on 30 Dec 2026: no blocking
+  findings. [2026-12-30]
 - Broken: [issue #2](https://github.com/gavinerasmus/agent-peer/issues/2) reports
   that Codex on Windows cannot use agent-peer. Open since 22 Oct 2026 20:50 SAST,
   not started, cause not confirmed. [verified 2026-12-30]
@@ -60,12 +66,23 @@ never switch branches in that checkout, and treat a pull there as a release.
 - [home coordinator, 2026-12-30] Any change to how agents message needs a held,
   reviewed PR that the coordinator approves, because a merge and pull reaches
   every running agent.
-- [2026-12-30, proposed in the held PR] A send checks `HERDR_PANE_ID` against the
+- [2026-12-30, PR #4] A send checks `HERDR_PANE_ID` against the
   caller's parent processes: another pane's shell means exit 8; no answer means
   deliver, marked `sender:unverified`, and `--verify` fails it. Rejected: always
   refusing when unknown (sandboxed and daemon-run tools, and some Windows setups,
   may land there and would be cut off); trusting `herdr pane current` (it repeats
   `HERDR_PANE_ID` back).
+- [home coordinator, 2026-12-30] Windows Git Bash sending unverified is an
+  accepted known limit.
+- [2026-12-30, PR #4] When two panes report the nearest shell PID, the send is
+  unverified: the claim of either cannot be proved. Rejected: letting the claimed
+  pane win.
+- [2026-12-30, PR #4] `--verify` exits 1 when the row's target is not the
+  caller's pane (or the `--for` pane). Exit 1 was chosen over a warning because
+  an agent can miss a warning.
+- [2026-12-30, PR #4] Control characters are stripped from repo names in the
+  envelope and log, and from every log field `--verify` prints, so a folder name
+  or crafted row cannot add lines or escape sequences.
 - [2026-12-30] CI keeps both operating systems on PRs and `main`, with no reduced
   PR lane: the PowerShell version needs Windows and the suite takes about a
   minute.
@@ -84,9 +101,6 @@ never switch branches in that checkout, and treat a pull there as a release.
   mean code, setup documentation or both.
 - The limits of `--verify` are in the README. Open agent-peer follow-ups are kept in
   the private incident register, `~/.agents/security/incident-register.md`.
-- Did anyone from another model provider review the send-log change? No evidence
-  was found in the commit message, pull requests or commit comments (`3abf317`
-  went to `main` without a PR). [verified 2026-12-30]
 
 ## Issue #2: draft reply (DRAFT, not posted; for Gavin to post)
 
@@ -130,13 +144,12 @@ whether Codex's commands descend from it.
 
 # NEXT STEPS
 
-1. Sender check PR: home coordinator reviews and approves or rejects it, and
-   decides whether the Git Bash result on Windows is acceptable. Merging and
-   pulling the main checkout releases it to every agent.
+1. Sender check (PR #4): merge after the re-check and green CI, if not already
+   merged. Then ask the home coordinator for approval to go live; only after
+   that, update the main checkout.
 2. Issue #2: reproduce on Windows with Codex. Not started. A fix changes
    messaging behaviour, so it goes in a held PR for review and approval.
-3. Decide whether the send-log change still needs an independent review.
-4. Work through the open agent-peer follow-ups in the private incident register
+3. Work through the open agent-peer follow-ups in the private incident register
    (held PR, as above).
 
 Closed: PowerShell coverage (run 48031230626, above). Receiver rule: the global

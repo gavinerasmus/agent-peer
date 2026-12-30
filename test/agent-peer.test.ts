@@ -438,22 +438,32 @@ both('--list, --help and --verify look up no processes', (t) => {
   assert.throws(() => readFileSync(resolve(t.temp, 'lookups')));
 });
 
-// Agents run agent-peer by name from a shell inside a shell, often capturing its
-// output. On Windows this shows whether the ancestry survives MSYS fork and the
-// hand-off's exec.
-test('[bash] a send from nested shells and a command substitution is still verified', () => {
-  const t = setup(impls[0]);
-  try {
-    pair(t);
-    const script = resolve(root, 'bin/agent-peer').replace(/\\/g, '/');
-    const inner = '"$0" "$@"; exit $?';
-    const outer = `out=$(bash -c '${inner}' "$0" "$@" 2>&1); s=$?; printf '%s\\n' "$out"; exit $s`;
-    const nested = { name: 'bash', skip: false as const, cmd: bashPath(), args: ['-c', outer, script] };
-    const r = t.run('w1:p1', ['hello'], {}, nested);
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.equal(t.rows()[0].sender_check, 'verified', r.stdout);
-  } finally { t.cleanup(); }
-});
+// Agents run agent-peer by name from a shell, sometimes a nested one capturing
+// its output. MSYS starts such a child in a way that cuts the Windows parent
+// chain before the hand-off, so there the send is delivered unverified and a
+// wrong claim cannot be refused. These tests pin what each platform does.
+const byName = '"$0" "$@"; exit $?';
+for (const [how, code] of [
+  ['one shell', byName],
+  ['nested shells and a command substitution',
+    `out=$(bash -c '${byName}' "$0" "$@" 2>&1); s=$?; printf '%s\\n' "$out"; exit $s`],
+] as const) {
+  test(`[bash] a send by name from ${how}: ${windows ? 'unverified on Windows' : 'checked'}`, () => {
+    const t = setup(impls[0]);
+    try {
+      pair(t);
+      t.shells({ 'w1:p1': process.pid, 'w1:p2': 999999999 });
+      const script = resolve(root, 'bin/agent-peer').replace(/\\/g, '/');
+      const shell = { name: 'bash', skip: false as const, cmd: bashPath(), args: ['-c', code, script] };
+      const own = t.run('w1:p1', ['hello'], {}, shell);
+      assert.equal(own.status, 0, own.stdout + own.stderr);
+      assert.equal(t.rows()[0].sender_check, windows ? 'unverified' : 'verified', own.stdout);
+      const wrong = t.run('w1:p2', ['hello'], {}, shell);
+      assert.equal(wrong.status, windows ? 0 : 8, wrong.stdout + wrong.stderr);
+      assert.equal(t.rows().length, windows ? 2 : 1);
+    } finally { t.cleanup(); }
+  });
+}
 
 test('scripts use isolated mode for every Python invocation', () => {
   const result = spawnSync('grep', ['-n', 'python3', resolve(root, 'bin/agent-peer'), resolve(root, 'bin/agent-peer.ps1')], { encoding: 'utf8' });

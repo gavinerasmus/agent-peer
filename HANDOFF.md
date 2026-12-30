@@ -69,9 +69,8 @@ never switch branches in that checkout, and treat a pull there as a release.
   folder missing from Codex's `PATH`, Herdr refusing access from the Codex
   sandbox, and an inherited pane id that Herdr does not recognise. Fixing it may
   mean code, setup documentation or both.
-- The sender's pane comes from `HERDR_PANE_ID`, which the caller can set, so
-  `--verify` shows that a send was logged, not who made it. Deriving the pane
-  from the process would close this; it is not built. [verified 2026-12-30]
+- The limits of `--verify` are in the README. Open agent-peer follow-ups are kept in
+  the private incident register, `~/.agents/security/incident-register.md`.
 - Did anyone from another model provider review the send-log change? No evidence
   was found in the commit message, pull requests or commit comments (`3abf317`
   went to `main` without a PR). [verified 2026-12-30]
@@ -89,7 +88,8 @@ never switch branches in that checkout, and treat a pull there as a release.
 1. Issue #2: reproduce on Windows with Codex. Not started. A fix changes
    messaging behaviour, so it goes in a held PR for review and approval.
 2. Decide whether the send-log change still needs an independent review.
-3. Decide whether to build sender-pane checking (held PR, as above).
+3. Work through the open agent-peer follow-ups in the private incident register
+   (held PR, as above).
 
 Closed: PowerShell coverage (run 48031230626, above). Receiver rule: the global
 `~/.agents/AGENTS.md` now tells recipients to run `agent-peer --verify`.

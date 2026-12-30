@@ -19,15 +19,19 @@ check a message against the local send log. See [README.md](README.md).
   the main checkout is updated.** Merging it does not release it. Until that
   update, running agents take the sender pane from `HERDR_PANE_ID` and
   `--verify` does not check the target. [2026-12-30]
-- Merge of PR #4 is approved by the home coordinator, subject to a re-check and
-  green CI. Going live is a separate approval, not yet given. [2026-12-30]
+- The home coordinator approved the merge of PR #4 on 30 Dec 2026. Going live is a
+  separate approval, not yet given. [2026-12-30]
+- Caller audit, 30 Dec 2026: no legitimate caller found that the sender check would
+  refuse. Agents in their own panes verify; processes detached from their pane are
+  delivered `sender:unverified`. Scripts that call `herdr agent prompt` directly
+  bypass agent-peer and its checks. [2026-12-30]
 - With the sender check, sends run from a Git Bash shell on Windows (Claude Code)
   come out `sender:unverified`, so `--verify` fails them and a wrong pane id is
   not refused. Seen in CI run 52811282207; tests pin it. Not checked against a
   real Herdr on Windows. The home coordinator accepted this as a known limit on
   30 Dec 2026. [2026-12-30]
-- pi independently reviewed `3abf317` and PR #4 on 30 Dec 2026: no blocking
-  findings. [2026-12-30]
+- pi independently reviewed `3abf317` and PR #4 on 30 Dec 2026, then re-checked
+  the fixes: no blocking findings, all three findings closed. [2026-12-30]
 - Broken: [issue #2](https://github.com/gavinerasmus/agent-peer/issues/2) reports
   that Codex on Windows cannot use agent-peer. Open since 22 Oct 2026 20:50 SAST,
   not started, cause not confirmed. [verified 2026-12-30]
@@ -144,13 +148,16 @@ whether Codex's commands descend from it.
 
 # NEXT STEPS
 
-1. Sender check (PR #4): merge after the re-check and green CI, if not already
-   merged. Then ask the home coordinator for approval to go live; only after
-   that, update the main checkout.
+1. Sender check (PR #4): get approval to go live through the home coordinator;
+   only after that, update the main checkout.
 2. Issue #2: reproduce on Windows with Codex. Not started. A fix changes
    messaging behaviour, so it goes in a held PR for review and approval.
 3. Work through the open agent-peer follow-ups in the private incident register
    (held PR, as above).
+4. Non-blocking review follow-ups (held PR, as above): `--verify` reads only the
+   first row with an id, so report duplicates; PowerShell `--verify` prints a blank
+   where bash prints `unknown` for a null target kind or repo; `--list` and the
+   unknown-repo error print folder names without stripping control characters.
 
 Closed: PowerShell coverage (run 48031230626, above). Receiver rule: the global
 `~/.agents/AGENTS.md` now tells recipients to run `agent-peer --verify`.

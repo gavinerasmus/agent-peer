@@ -82,6 +82,11 @@ never switch branches in that checkout, and treat a pull there as a release.
   folder missing from Codex's `PATH`, Herdr refusing access from the Codex
   sandbox, and an inherited pane id that Herdr does not recognise. Fixing it may
   mean code, setup documentation or both.
+- The limits of `--verify` are in the README. Open agent-peer follow-ups are kept in
+  the private incident register, `~/.agents/security/incident-register.md`.
+- Did anyone from another model provider review the send-log change? No evidence
+  was found in the commit message, pull requests or commit comments (`3abf317`
+  went to `main` without a PR). [verified 2026-12-30]
 
 ## Issue #2: draft reply (DRAFT, not posted; for Gavin to post)
 
@@ -114,19 +119,14 @@ The sender check does not fix any of these: a pane Herdr does not list still fai
 as before. Once 3 is fixed, check whether Codex sends on Windows come out verified
 or `sender:unverified`: that depends on how Herdr reports the shell there and on
 whether Codex's commands descend from it.
-- The limits of `--verify` are in the README. Open agent-peer follow-ups are kept in
-  the private incident register, `~/.agents/security/incident-register.md`.
-- Did anyone from another model provider review the send-log change? No evidence
-  was found in the commit message, pull requests or commit comments (`3abf317`
-  went to `main` without a PR). [verified 2026-12-30]
 
 # PEOPLE
 
 - Gavin: owner. Decides scope and releases.
 - Home coordinator: Gavin's coordinating agent; approves changes to messaging
   behaviour. Reached with `agent-peer`.
-- External GitHub contributors: one wrote the Windows port (PR #1) and one opened
-  issue #2, which has no reply yet. Reach them on GitHub. [verified 2026-12-30]
+- Tom (GitHub `Tom271`): external contributor. Wrote the Windows port (PR #1) and
+  opened issue #2, which has no reply yet. Reach on GitHub. [verified 2026-12-30]
 
 # NEXT STEPS
 

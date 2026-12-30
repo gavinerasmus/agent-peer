@@ -18,6 +18,10 @@ check a message against the local send log. See [README.md](README.md).
 - **Held, NOT live:** the sender pane check (branch `verify-sender-pane`) is in a
   draft PR awaiting the home coordinator's approval. `main` and every running
   agent still take the sender pane from `HERDR_PANE_ID`. [2026-12-30]
+- In the held PR, sends run from a Git Bash shell on Windows (Claude Code) come
+  out `sender:unverified`, so `--verify` fails them and a wrong pane id is not
+  refused. Seen in CI run 52811282207; tests now pin it. Not checked against a
+  real Herdr on Windows. [2026-12-30]
 - Broken: [issue #2](https://github.com/gavinerasmus/agent-peer/issues/2) reports
   that Codex on Windows cannot use agent-peer. Open since 22 Oct 2026 20:50 SAST,
   not started, cause not confirmed. [verified 2026-12-30]
@@ -108,7 +112,8 @@ below about Codex and Windows is the reporter's observation and needs reproducin
 
 The sender check does not fix any of these: a pane Herdr does not list still fails
 as before. Once 3 is fixed, check whether Codex sends on Windows come out verified
-or `sender:unverified`.
+or `sender:unverified`: that depends on how Herdr reports the shell there and on
+whether Codex's commands descend from it.
 - The limits of `--verify` are in the README. Open agent-peer follow-ups are kept in
   the private incident register, `~/.agents/security/incident-register.md`.
 - Did anyone from another model provider review the send-log change? No evidence
@@ -125,8 +130,9 @@ or `sender:unverified`.
 
 # NEXT STEPS
 
-1. Sender check PR: home coordinator reviews and approves or rejects it. Merging
-   and pulling the main checkout releases it to every agent.
+1. Sender check PR: home coordinator reviews and approves or rejects it, and
+   decides whether the Git Bash result on Windows is acceptable. Merging and
+   pulling the main checkout releases it to every agent.
 2. Issue #2: reproduce on Windows with Codex. Not started. A fix changes
    messaging behaviour, so it goes in a held PR for review and approval.
 3. Decide whether the send-log change still needs an independent review.

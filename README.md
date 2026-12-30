@@ -74,6 +74,13 @@ fails, and a command with no pane shell among its parents, as can happen with
 tools run by a daemon. A macOS sandbox that blocks `ps` lands here too. Treat an
 unverified message as unauthenticated.
 
+**Windows with Git Bash:** a send run from a Git Bash shell, which is how Claude
+Code runs commands, comes out `sender:unverified`, and a wrong `HERDR_PANE_ID` is
+not refused there. Git Bash starts the script in a way that breaks the Windows
+parent chain before it hands off to PowerShell. So `--verify` exits 1 for those
+messages. PowerShell run directly (Codex, pi) does not go through Git Bash; the
+tests cover it against a fake Herdr, not yet a real one on Windows.
+
 `--list`, `--help` and `--verify` do no process check. A send from a pane that
 Herdr does not list as an agent still fails with exit 3.
 

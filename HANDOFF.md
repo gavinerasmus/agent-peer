@@ -116,8 +116,11 @@ PR. Existing log rows hold fingerprints and metadata; keep or delete them.
 - Step 9, `REVIEW.md`: n-a. No qualifying incident.
 
 CI before: the two test jobs took 25 to 83 s each on the last five runs, on
-every push, with no timeouts. The docs-only lane has no linter because the repo
-has none.
+every push, with no timeouts; run 48031230626 took 77 s from creation to the
+last job. After: PR run 52805789407 took 87 s (`changes` 4 s, Ubuntu 39 s,
+Windows 72 s), with 5-minute timeouts. A docs-only run should be the `changes`
+job alone, about 4 s of job time [inferred]; none has run on GitHub yet. That
+lane has no linter because the repo has none.
 
 Public-repo privacy search, 30 Dec 2026, over file and commit-message history:
 0 private repository or organisation names, 0 personal email addresses, 0 home

@@ -78,6 +78,7 @@ $usage = @(
   '  agent-peer --to <pane> "<message>"        a named pane (e.g. w8:p1)',
   '  agent-peer --list [--all]                 show peers (--all: every agent pane)',
   '  agent-peer --verify <id> ["<message>"]    check send provenance without Herdr',
+  '    [--for <pane>]                          ...sent to that pane (default: yours)',
   '',
   'Herdr is the source of truth for who is where: `herdr agent list` names each'
 )
@@ -93,9 +94,19 @@ function Message-Hash([string]$text) {
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($text)
   return [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
 }
+# Drop control characters (C0, DEL, C1); other non-ASCII text survives.
+function Clean([object]$text) { return ([string]$text) -replace '[\x00-\x1F\x7F-\x9F]', '' }
 if ($first -ceq '--verify') {
-  if ($argv.Count -lt 2 -or $argv.Count -gt 3) { die 'usage: agent-peer --verify <id> ["<message>"]' 2 }
-  $id = [string]$argv[1]
+  # The argument count decides, so a message that reads "--for" stays a message.
+  $verifyUsage = 'usage: agent-peer --verify <id> ["<message>"] [--for <pane>]'
+  if ($argv.Count -lt 2 -or $argv.Count -gt 5) { die $verifyUsage 2 }
+  $forPane = ''
+  if ($argv.Count -ge 4) {
+    if ([string]$argv[$argv.Count - 2] -cne '--for') { die $verifyUsage 2 }
+    $forPane = [string]$argv[$argv.Count - 1]
+    if ($forPane -cnotmatch '^w[^:]*:p[0-9A-Za-z]+\z') { die '--for needs a pane id such as w8:p1' 2 }
+  }
+  $id = Clean $argv[1]
   $entry = $null
   $dateOptions = @{}
   if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $dateOptions.DateKind = 'String' }
@@ -106,10 +117,31 @@ if ($first -ceq '--verify') {
     }
   } catch { $entry = $null }
   if ($null -eq $entry) { die "no log entry for ${id}: treat as unauthenticated" }
-  Write-Output "sender: $($entry.from_kind) pane:$($entry.from_pane) repo:$($entry.from_repo); target: $($entry.target_pane) kind:$($entry.target_kind) repo:$($entry.target_repo); at: $($entry.at) SAST"
-  if ($argv.Count -eq 3) {
+  Write-Output "sender: $(Clean $entry.from_kind) pane:$(Clean $entry.from_pane) repo:$(Clean $entry.from_repo); target: $(Clean $entry.target_pane) kind:$(Clean $entry.target_kind) repo:$(Clean $entry.target_repo); at: $(Clean $entry.at) SAST"
+  $checked = $entry.PSObject.Properties['sender_check']
+  if ($null -eq $checked) { Write-Output 'agent-peer: sender pane was not checked (older send)' }
+  elseif ($checked.Value -is [string] -and $checked.Value -ceq 'verified') { Write-Output 'agent-peer: sender pane was verified at send time' }
+  else { die "sender pane was not verified for ${id}: treat as unauthenticated" }
+  if ($argv.Count -eq 3 -or $argv.Count -eq 5) {
     if ((Message-Hash ([string]$argv[2])) -cne $entry.sha256) { die "hash mismatch for ${id}: treat as unauthenticated" }
     Write-Output "agent-peer: hash matches for $id"
+  }
+  # A real row for another pane does not vouch for a copy pasted into this one.
+  $expected = [string]$env:HERDR_PANE_ID
+  if ($forPane) { $expected = $forPane }
+  $sentTo = $entry.PSObject.Properties['target_pane']
+  if (-not $expected) {
+    Write-Output 'agent-peer: target pane was not checked (HERDR_PANE_ID unset; --for <pane> names one)'
+  } elseif (-not ($null -ne $sentTo -and $sentTo.Value -is [string] -and [string]::Equals($sentTo.Value, $expected, [StringComparison]::Ordinal))) {
+    $hint = ''
+    if (-not $forPane) { $hint = "; --for <pane> checks on another pane's behalf" }
+    $shown = 'unknown'
+    if ($null -ne $sentTo -and $null -ne $sentTo.Value) { $shown = Clean $sentTo.Value }
+    die "$id was sent to pane $shown, not $(Clean $expected)${hint}: treat as unauthenticated"
+  } elseif ($forPane) {
+    Write-Output "agent-peer: target checked for pane $(Clean $forPane) (--for): it matches"
+  } else {
+    Write-Output "agent-peer: target matches this pane ($(Clean $expected))"
   }
   exit 0
 }
@@ -243,6 +275,40 @@ if ($first -ceq '--to') {
 if ($rest.Count -ne 1) { die 'usage: agent-peer [--to <pane|kind|repo[:kind]>] "<message>" | --list [--all]' 2 }
 $msg = [string]$rest[0]
 
+# Any caller can set HERDR_PANE_ID, so check it against our own ancestry: the
+# nearest ancestor that is an agent pane's shell is the pane we really run in.
+# Keep only the PIDs: process-info also carries command lines, which may hold secrets.
+$senderCheck = 'unverified'
+$ancestors = [System.Collections.Generic.List[string]]::new()
+try {
+  $process = Get-Process -Id $PID
+  while ($process -and $process.Id -gt 1 -and -not $ancestors.Contains([string]$process.Id)) {
+    $ancestors.Add([string]$process.Id)
+    $process = $process.Parent
+  }
+} catch { }  # A parent we may not inspect ends the walk.
+$shells = @{}
+foreach ($r in $rows) {
+  try {
+    $info = & $HERDR pane process-info --pane $r.pane 2>$null
+    if ($LASTEXITCODE -ne 0) { continue }
+    $shell = [string](ConvertFrom-Json -InputObject (@($info) -join "`n")).result.process_info.shell_pid
+  } catch { continue }
+  # A shell PID that two panes report names neither: if it is the nearest match,
+  # the pane cannot be told.
+  if ($shell -cmatch '^[0-9]+$') {
+    if (-not $shells.ContainsKey($shell)) { $shells[$shell] = $r.pane }
+    elseif ($shells[$shell] -cne $r.pane) { $shells[$shell] = '' }
+  }
+}
+$actual = ''
+foreach ($a in $ancestors) {
+  if ($shells.ContainsKey($a)) { $actual = $shells[$a]; break }
+}
+if ($actual -ceq $paneId) { $senderCheck = 'verified' }
+elseif ($actual) { die "HERDR_PANE_ID claims pane $paneId but this process runs in pane $actual; not sent" 8 }
+else { [Console]::Error.WriteLine("agent-peer: warning: could not verify that this process runs in pane $paneId; sending marked sender:unverified") }
+
 if (-not $target) {
   # Claude and Codex pair with each other; otherwise any other kind, then anyone.
   $pair = ''
@@ -287,7 +353,9 @@ if (-not $target) {
 # Joined with a single LF, never CRLF: no here-string, whose line endings
 # follow the file's.
 $id = 'ap-' + [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(6)).ToLowerInvariant()
-$envelope = "[agent-peer from:$($self.kind) pane:$paneId repo:$([System.IO.Path]::GetFileName($self.repo)) id:$id] $msg" +
+$mark = ''
+if ($senderCheck -cne 'verified') { $mark = ' sender:unverified' }
+$envelope = "[agent-peer from:$($self.kind) pane:$paneId repo:$(Clean $self.repoName) id:$id$mark] $msg" +
   "`n" + "(Reply only if a reply is needed: agent-peer --to $paneId `"<reply>`")"
 
 & $HERDR agent prompt $target $envelope > $null
@@ -295,12 +363,13 @@ if ($LASTEXITCODE -ne 0) { die "herdr could not deliver to $target (blocked on a
 try {
   $recipient = $rows | Where-Object { $_.pane -ceq $target } | Select-Object -First 1
   $targetKind = $null; $targetRepo = $null
-  if ($recipient) { $targetKind = $recipient.kind; $targetRepo = $recipient.repoName }
+  if ($recipient) { $targetKind = $recipient.kind; $targetRepo = Clean $recipient.repoName }
   $row = [ordered]@{
     id = $id; at = [DateTimeOffset]::UtcNow.ToOffset([TimeSpan]::FromHours(2)).ToString("yyyy-MM-dd'T'HH:mm:sszzz")
-    from_kind = $self.kind; from_pane = $paneId; from_repo = $self.repoName
+    from_kind = $self.kind; from_pane = $paneId; from_repo = Clean $self.repoName
     target_pane = $target; target_kind = $targetKind; target_repo = $targetRepo
     sha256 = Message-Hash $msg
+    sender_check = $senderCheck
   } | ConvertTo-Json -Compress
   $fullPath = [System.IO.Path]::GetFullPath($logPath)
   [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($fullPath)) > $null

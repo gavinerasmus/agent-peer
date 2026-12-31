@@ -10,6 +10,7 @@
 #   agent-peer --to <pane> "<message>"        a named pane (e.g. w8:p1)
 #   agent-peer --list [--all]                 show peers (--all: every agent pane)
 #   agent-peer --verify <id> ["<message>"]    check send provenance without Herdr
+#     [--for <pane>]                          ...sent to that pane (default: yours)
 #
 # Herdr is the source of truth for who is where: `herdr agent list` names each
 # pane's agent kind, workspace and cwd, and `herdr agent prompt` submits text
@@ -29,23 +30,57 @@ HERDR="${AGENT_PEER_HERDR:-herdr}"
 
 die() { echo "agent-peer: $1" >&2; exit "${2:-1}"; }
 log_path="${AGENT_PEER_LOG:-$HOME/.agents/logs/peer-sends.log}"
+# Drop control characters (C0, DEL, C1) by code point, so UTF-8 names survive.
+jq_clean='def clean: tostring | explode | map(select(. > 31 and (. < 127 or . > 159))) | implode;'
+clean() { jq -rn --arg s "$1" "$jq_clean"' $s | clean'; }
 
 if [ "${1:-}" = "--verify" ]; then
-  [ $# -ge 2 ] && [ $# -le 3 ] || die 'usage: agent-peer --verify <id> ["<message>"]' 2
-  row=$(jq -Rrc --arg id "$2" 'fromjson? | select(.id == $id)' "$log_path" 2>/dev/null | head -n 1) || row=""
-  [ -n "$row" ] || die "no log entry for $2: treat as unauthenticated"
-  jq -r '"sender: \(.from_kind) pane:\(.from_pane) repo:\(.from_repo); target: \(.target_pane) kind:\(.target_kind // "unknown") repo:\(.target_repo // "unknown"); at: \(.at) SAST"' <<<"$row"
-  if [ $# -eq 3 ]; then
+  # The argument count decides, so a message that reads "--for" stays a message.
+  usage='usage: agent-peer --verify <id> ["<message>"] [--for <pane>]'
+  for_pane=""
+  case $# in
+    2|3) ;;
+    4|5)
+      flag=$(($# - 1))
+      [ "${!flag}" = "--for" ] || die "$usage" 2
+      for_pane="${!#}"
+      [[ "$for_pane" =~ ^w[^:]*:p[0-9A-Za-z]+$ ]] || die "--for needs a pane id such as w8:p1" 2 ;;
+    *) die "$usage" 2 ;;
+  esac
+  id=$(clean "$2")
+  row=$(jq -Rrc --arg id "$id" 'fromjson? | select(.id == $id)' "$log_path" 2>/dev/null | head -n 1) || row=""
+  [ -n "$row" ] || die "no log entry for $id: treat as unauthenticated"
+  jq -r "$jq_clean"' "sender: \(.from_kind | clean) pane:\(.from_pane | clean) repo:\(.from_repo | clean); target: \(.target_pane | clean) kind:\(.target_kind // "unknown" | clean) repo:\(.target_repo // "unknown" | clean); at: \(.at | clean) SAST"' <<<"$row"
+  case $(jq -r 'if has("sender_check") | not then "none" elif .sender_check == "verified" then "verified" else "unverified" end' <<<"$row") in
+    verified) echo "agent-peer: sender pane was verified at send time" ;;
+    none) echo "agent-peer: sender pane was not checked (older send)" ;;
+    *) die "sender pane was not verified for $id: treat as unauthenticated" ;;
+  esac
+  if [ $# -eq 3 ] || [ $# -eq 5 ]; then
     hash=$(printf '%s' "$3" | shasum -a 256 | cut -d' ' -f1)
-    [ "$hash" = "$(jq -r '.sha256' <<<"$row")" ] || die "hash mismatch for $2: treat as unauthenticated"
-    echo "agent-peer: hash matches for $2"
+    [ "$hash" = "$(jq -r '.sha256' <<<"$row")" ] || die "hash mismatch for $id: treat as unauthenticated"
+    echo "agent-peer: hash matches for $id"
+  fi
+  # A real row for another pane does not vouch for a copy pasted into this one.
+  expected="${for_pane:-${HERDR_PANE_ID:-}}"
+  if [ -z "$expected" ]; then
+    echo "agent-peer: target pane was not checked (HERDR_PANE_ID unset; --for <pane> names one)"
+  elif ! jq -e --arg pane "$expected" '.target_pane == $pane' <<<"$row" >/dev/null; then
+    hint=""
+    [ -n "$for_pane" ] || hint="; --for <pane> checks on another pane's behalf"
+    sent_to=$(jq -r "$jq_clean"' .target_pane // "unknown" | clean' <<<"$row")
+    die "$id was sent to pane $sent_to, not $(clean "$expected")$hint: treat as unauthenticated"
+  elif [ -n "$for_pane" ]; then
+    echo "agent-peer: target checked for pane $(clean "$for_pane") (--for): it matches"
+  else
+    echo "agent-peer: target matches this pane ($(clean "$expected"))"
   fi
   exit 0
 fi
 
 # An unrecognised flag must never go out as a message.
 case "${1:-}" in
-  -h|--help) sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 0 ;;
+  -h|--help) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 0 ;;
   --to|--list) ;;
   -*) die "unknown option $1 (see --help)" 2 ;;
 esac
@@ -114,6 +149,32 @@ fi
 [ $# -eq 1 ] || die "usage: agent-peer [--to <pane|kind|repo[:kind]>] \"<message>\" | --list [--all]" 2
 msg="$1"
 
+# Any caller can set HERDR_PANE_ID, so check it against our own ancestry: the
+# nearest ancestor that is an agent pane's shell is the pane we really run in.
+# Keep only the PIDs: process-info also carries command lines, which may hold secrets.
+sender_check=unverified
+ancestors=$(ps -axo pid=,ppid= 2>/dev/null | awk -v c="$$" \
+  '{parent[$1]=$2} END {while (c>1 && !(c in seen)) {seen[c]=1; print c; c=parent[c]}}') || ancestors=""
+shells=""
+while IFS=$'\t' read -r pane _; do
+  pid=$("$HERDR" pane process-info --pane "$pane" </dev/null 2>/dev/null |
+    jq -r '.result.process_info.shell_pid' 2>/dev/null) || continue
+  [[ "$pid" =~ ^[0-9]+$ ]] && shells+="$pid $pane"$'\n'
+done <<<"$rows"
+# A shell PID that two panes report names neither: if it is the nearest match,
+# the pane cannot be told.
+actual=$(awk \
+  'NR==FNR {if (NF==2) {if (!($1 in pane)) pane[$1]=$2; else if (pane[$1]!=$2) pane[$1]=""}; next}
+   $1 in pane {print pane[$1]; exit}' \
+  <(printf '%s' "$shells") <(printf '%s\n' "$ancestors"))
+if [ "$actual" = "$HERDR_PANE_ID" ]; then
+  sender_check=verified
+elif [ -n "$actual" ]; then
+  die "HERDR_PANE_ID claims pane $HERDR_PANE_ID but this process runs in pane $actual; not sent" 8
+else
+  echo "agent-peer: warning: could not verify that this process runs in pane $HERDR_PANE_ID; sending marked sender:unverified" >&2
+fi
+
 if [ -z "$target" ]; then
   # Claude and Codex pair with each other; otherwise any other kind, then anyone.
   case "$self_kind" in claude) pair=codex ;; codex) pair=claude ;; *) pair="" ;; esac
@@ -153,7 +214,10 @@ fi
 random=$(openssl rand -hex 6 2>/dev/null) || random=$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 [[ "$random" =~ ^[0-9a-f]{12}$ ]] || die "could not generate message id" 3
 id="ap-$random"
-envelope="[agent-peer from:$self_kind pane:$HERDR_PANE_ID repo:$(basename "$self_repo") id:$id] $msg
+mark=""
+[ "$sender_check" = verified ] || mark=" sender:unverified"
+self_name=$(clean "$(basename "$self_repo")")
+envelope="[agent-peer from:$self_kind pane:$HERDR_PANE_ID repo:$self_name id:$id$mark] $msg
 (Reply only if a reply is needed: agent-peer --to $HERDR_PANE_ID \"<reply>\")"
 
 "$HERDR" agent prompt "$target" "$envelope" >/dev/null \
@@ -167,12 +231,13 @@ if ! (
   hash=$(printf '%s' "$msg" | shasum -a 256 | cut -d' ' -f1) &&
   at=$(TZ=Africa/Johannesburg date '+%Y-%m-%dT%H:%M:%S+02:00') &&
   row=$(jq -cn --arg id "$id" --arg at "$at" --arg from_kind "$self_kind" \
-    --arg from_pane "$HERDR_PANE_ID" --arg from_repo "$(basename "$self_repo")" \
+    --arg from_pane "$HERDR_PANE_ID" --arg from_repo "$self_name" \
     --arg target_pane "$target" --arg target_kind "$target_kind" --arg target_repo "$target_repo" \
-    --arg sha256 "$hash" '{id:$id, at:$at, from_kind:$from_kind, from_pane:$from_pane,
+    --arg sha256 "$hash" --arg sender_check "$sender_check" "$jq_clean"' {id:$id, at:$at, from_kind:$from_kind, from_pane:$from_pane,
       from_repo:$from_repo, target_pane:$target_pane,
       target_kind:(if $target_kind == "" then null else $target_kind end),
-      target_repo:(if $target_repo == "" then null else $target_repo end), sha256:$sha256}') &&
+      target_repo:(if $target_repo == "" then null else ($target_repo | clean) end), sha256:$sha256,
+      sender_check:$sender_check}') &&
   [ -n "$row" ] && mkdir -p "$(dirname "$log_path")" && printf '%s\n' "$row" >>"$log_path"
 ) 2>/dev/null; then
   echo "agent-peer: warning: could not append send log ($log_path)" >&2

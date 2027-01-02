@@ -15,12 +15,14 @@ check a message against the local send log. See [README.md](README.md).
   29 passed, 0 failed, 0 skipped. [verified 2026-12-30]
 - At `3abf317`, on a machine without `pwsh`, local `npm test` skips the
   PowerShell tests: 13 passed, 0 failed, 16 skipped. [verified 2026-12-30]
-- **The sender pane check (PR #4, branch `verify-sender-pane`) is not live until
-  the main checkout is updated.** Merging it does not release it. Until that
-  update, running agents take the sender pane from `HERDR_PANE_ID` and
-  `--verify` does not check the target. [2026-12-30]
-- The home coordinator approved the merge of PR #4 on 30 Dec 2026. Going live is a
-  separate approval, not yet given. [2026-12-30]
+- **The sender pane check (PR #4) is live on Gavin's machine.** Merged as `abe2ecc`
+  on 31 Dec 2026 13:56 SAST; Gavin approved go-live and the main checkout was
+  updated on 2 Jan 2027, about 05:33 SAST. On the live copy a forged sender was
+  refused with exit 8, and a real send was logged `verified` and passed
+  `--verify`. [verified 2027-01-02]
+- No Codex pane on Gavin's machine was using Codex's shared background server on
+  2 Jan 2027 (see issue #2, failure 3). If one does, its sends may carry another
+  pane's id or come out unverified. [verified 2027-01-02]
 - Caller audit, 30 Dec 2026: no legitimate caller found that the sender check would
   refuse. Agents in their own panes verify; processes detached from their pane are
   delivered `sender:unverified`. Scripts that call `herdr agent prompt` directly
@@ -33,8 +35,9 @@ check a message against the local send log. See [README.md](README.md).
 - pi independently reviewed `3abf317` and PR #4 on 30 Dec 2026, then re-checked
   the fixes: no blocking findings, all three findings closed. [2026-12-30]
 - Broken: [issue #2](https://github.com/gavinerasmus/agent-peer/issues/2) reports
-  that Codex on Windows cannot use agent-peer. Open since 22 Oct 2026 20:50 SAST,
-  not started, cause not confirmed. [verified 2026-12-30]
+  that Codex on Windows cannot use agent-peer. Gavin approved the reply, posted
+  2 Jan 2027; waiting for Tom's answers. Not reproduced: there is no Windows
+  machine with Herdr and Codex here. [verified 2027-01-02]
 - For CI on `main`, run `gh run list --branch main`.
 
 # WHERE THINGS LIVE
@@ -99,44 +102,29 @@ never switch branches in that checkout, and treat a pull there as a release.
 
 # OPEN QUESTIONS & DILEMMAS
 
-- Issue #2 (Codex on Windows), not started. It reports three failures: the script
-  folder missing from Codex's `PATH`, Herdr refusing access from the Codex
-  sandbox, and an inherited pane id that Herdr does not recognise. Fixing it may
-  mean code, setup documentation or both.
+- Issue #2 (Codex on Windows): is failure 3 caused by Codex's shared background
+  server? Likely, not confirmed. Tom's answers or a Windows test would settle it.
 - The limits of `--verify` are in the README. Open agent-peer follow-ups are kept in
   the private incident register, `~/.agents/security/incident-register.md`.
 
-## Issue #2: draft reply (DRAFT, not posted; for Gavin to post)
+## Issue #2: findings and plan
 
-Hi Tom, thanks for the clear report, and sorry for the slow reply. I read it as
-three separate problems: the script folder is missing from Codex's PATH, Herdr
-refuses the connection from inside the Codex sandbox, and Herdr does not list the
-pane id that Codex inherits. We have not reproduced any of them yet. It would help
-to know two things: 1. Does `herdr agent list` run in that Codex pane show the
-pane at all? 2. Was the Herdr server started from an administrator terminal?
+From the Herdr 0.9.5 documentation and public issues, not from a Windows test:
 
-## Issue #2: fix plan
+1. **PATH.** Setup. Programs started before the `PATH` change keep the old one.
+   Not confirmed as Tom's cause.
+2. **Access denied from the sandbox.** Herdr's documented behaviour: a server
+   started as administrator refuses ordinary clients. Fix: start Herdr from an
+   ordinary terminal. Sharing an administrator server is possible but lets any
+   ordinary process of that account control administrator panes.
+3. **Pane not in the agent list.** Likely cause: since Codex 0.157, Codex windows
+   can share one background server that keeps the `HERDR_*` values of the terminal
+   that started it (herdrdev/herdr#4649, openai/codex#48500, both open). Workaround
+   given there: `codex --no-daemon`. Reported on Linux and macOS; not confirmed on
+   Windows.
 
-Confirmed from the code only: agent-peer exits 3 when `herdr agent list` fails or
-does not include `HERDR_PANE_ID`, and it relies on `PATH` to be found. Everything
-below about Codex and Windows is the reporter's observation and needs reproducing.
-
-1. **PATH.** Reproduce: compare the user `PATH` with the one inside Codex, after
-   restarting Codex and Herdr. Likely fix: setup documentation (processes started
-   before the `PATH` change keep the old one; Codex may also filter it).
-2. **Sandbox access to an elevated Herdr server.** The reported error text asks
-   for the server to be restarted with `--allow-unelevated-clients`. Reproduce
-   with an elevated and an ordinary server, inside and outside the sandbox.
-   Likely fix: document a supported setup (ordinary server, or approved execution
-   outside the sandbox). No agent-peer code change expected.
-3. **Pane not in the detected agent list.** Reproduce: record `herdr agent list`
-   and the inherited `HERDR_PANE_ID` in a Codex pane. Find out whether Herdr
-   fails to detect Codex there or the id is stale. The fix depends on which.
-
-The sender check does not fix any of these: a pane Herdr does not list still fails
-as before. Once 3 is fixed, check whether Codex sends on Windows come out verified
-or `sender:unverified`: that depends on how Herdr reports the shell there and on
-whether Codex's commands descend from it.
+No agent-peer code change is planned. Once failure 3 is settled, check whether
+Codex sends on Windows come out verified.
 
 # PEOPLE
 
@@ -144,14 +132,14 @@ whether Codex's commands descend from it.
 - Home coordinator: Gavin's coordinating agent; approves changes to messaging
   behaviour. Reached with `agent-peer`.
 - Tom (GitHub `Tom271`): external contributor. Wrote the Windows port (PR #1) and
-  opened issue #2, which has no reply yet. Reach on GitHub. [verified 2026-12-30]
+  opened issue #2; replied to on 2 Jan 2027. Reach on GitHub. [verified 2027-01-02]
 
 # NEXT STEPS
 
-1. Sender check (PR #4): get approval to go live through the home coordinator;
-   only after that, update the main checkout.
-2. Issue #2: reproduce on Windows with Codex. Not started. A fix changes
-   messaging behaviour, so it goes in a held PR for review and approval.
+1. Issue #2: a held PR adds a Codex on Windows setup section to the README. Merge it
+   once Tom or a Windows test confirms the steps.
+2. Issue #2: if the steps do not work for Tom, reproduce on Windows with Codex. Any
+   code fix goes in a held PR.
 3. Work through the open agent-peer follow-ups in the private incident register
    (held PR, as above).
 4. Non-blocking review follow-ups (held PR, as above): `--verify` reads only the
@@ -168,7 +156,7 @@ Closed: PowerShell coverage (run 48031230626, above). Receiver rule: the global
 Remove the `agent-peer` symlink or `PATH` entry and the peer lines in each agent's
 global instructions. To undo only the send log, revert `3abf317` through a held
 PR. Existing log rows hold fingerprints and metadata; keep or delete them.
-To undo the sender check after it is released, revert its PR and update the main
+To undo the sender check, revert its PR and update the main
 checkout. Rows with `sender_check` stay readable by the older `--verify`.
 
 ## global-standards-v1 (30 Dec 2026)

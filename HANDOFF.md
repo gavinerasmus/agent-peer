@@ -7,6 +7,7 @@ check a message against the local send log. See [README.md](README.md).
 
 # CURRENT STATE
 
+- 2 January 2027. WO5 adds a stable `ci` result for code and documentation PRs. Wait for merge before requiring it.
 - Message ids, the send log and `--verify` are on `main` as `3abf317`, committed
   8 Dec 2026 11:36 SAST. [verified 2026-12-30] This supersedes the earlier note
   that the work was uncommitted and that publishing was not authorised.

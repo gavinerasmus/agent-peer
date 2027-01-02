@@ -60,3 +60,16 @@ jobs:
         with:
           node-version: 24
       - run: npm test
+
+  ci:
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require classification and a passing or skipped matrix
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          [[ "$CHANGES" == success && ( "$TEST" == success || "$TEST" == skipped ) ]]

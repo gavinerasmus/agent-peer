@@ -7,6 +7,9 @@ check a message against the local send log. See [README.md](README.md).
 
 # CURRENT STATE
 
+- `--to grok` is built in a held PR (branch `grok-kind`); until it is live, use
+  `--to <repo>:grok` or a pane id, which already work. A real send to a Grok pane
+  was delivered and passed `--verify`. [verified 2027-01-02]
 - Message ids, the send log and `--verify` are on `main` as `3abf317`, committed
   8 Dec 2026 11:36 SAST. [verified 2026-12-30] This supersedes the earlier note
   that the work was uncommitted and that publishing was not authorised.

@@ -158,6 +158,39 @@ both('pi joins by workspace; Claude and Codex still pair by default; --to <kind>
   assert.match(t.run('w1:p1', ['--list']).stdout, /w1:p3\s+pi/);
 });
 
+both('grok is a kind: --to grok, --to <repo>:grok, and a checked Grok sender', (t) => {
+  // Another workspace's Grok is ignored by --to grok; a repo of that name does not capture it.
+  const named = resolve(t.temp, 'grok');
+  mkdirSync(named);
+  t.agents([['w1:p1', 'claude', 'w1', t.repo], ['w1:p2', 'codex', 'w1', t.repo], ['w1:p3', 'grok', 'w1', t.repo],
+    ['w2:p1', 'grok', 'w2', t.other], ['w3:p1', 'claude', 'w3', named]]);
+  let r = t.run('w1:p1', ['--to', 'grok', 'x']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(t.sent().split('\n')[0], 'w1:p3');
+  assert.equal(t.rows().at(-1).target_kind, 'grok');
+  r = t.run('w1:p1', ['--to', 'other:grok', 'x']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(t.sent().split('\n')[0], 'w2:p1');
+  // Claude and Codex still pair by default.
+  r = t.run('w1:p1', ['x']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(t.sent().split('\n')[0], 'w1:p2');
+  assert.equal(t.run('w3:p1', ['--to', 'grok', 'x']).status, 5);
+  // Grok has no default partner, and its sends are checked like any other.
+  assert.equal(t.run('w1:p3', ['x']).status, 6);
+  r = t.run('w1:p3', ['--to', 'claude', 'hi']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(t.sent(), /^w1:p1\n\[agent-peer from:grok pane:w1:p3 repo:repo id:ap-[0-9a-f]{12}\] hi/);
+  const row = t.rows().at(-1);
+  assert.deepEqual([row.from_kind, row.sender_check], ['grok', 'verified']);
+  assert.equal(t.run('w1:p1', ['--verify', row.id, 'hi']).status, 0);
+  assert.equal(t.run('w1:p2', ['--verify', row.id, 'hi']).status, 1);
+  const count = t.rows().length;
+  t.shells({ 'w1:p1': process.pid });
+  assert.equal(t.run('w1:p3', ['--to', 'codex', 'x']).status, 8);
+  assert.equal(t.rows().length, count);
+});
+
 both('--to <repo>[:kind] reaches another repo; Claude by default; --list --all shows it', (t) => {
   // "other" is a plain folder in another workspace, so its repo name is its folder name.
   t.agents([['w1:p1', 'claude', 'w1', t.repo], ['w1:p2', 'codex', 'w1', t.repo],

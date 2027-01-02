@@ -15,7 +15,7 @@ concurrency:
 jobs:
   changes:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 1
     outputs:
       code: ${{ steps.classify.outputs.code }}
     steps:
@@ -53,7 +53,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 6 || 4 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -1,6 +1,6 @@
 # agent-peer
 
-Let Claude Code, Codex and [pi](https://github.com/earendil-works/pi) sessions message each other
+Let Claude Code, Codex, [pi](https://github.com/earendil-works/pi) and Grok sessions message each other
 when they run in [Herdr](https://herdr.dev) panes, whether on the same repo,
 in the same Herdr workspace, or in another repo altogether.
 
@@ -32,7 +32,7 @@ prompt`). `agent-peer` adds only the choice of recipient:
 
 1. Peers are agents in your Herdr workspace, plus agents whose git repo
    matches yours (outside git, the same directory).
-2. `--to <kind>` (`claude`, `codex`, `pi`) narrows to peers of that kind.
+2. `--to <kind>` (`claude`, `codex`, `pi`, `grok`) narrows to peers of that kind.
    Without `--to`, Claude sends to Codex and Codex to Claude; any other agent
    sends to a peer of a different kind.
 3. If there are still several, the ones in your current Herdr workspace.
@@ -44,9 +44,10 @@ there is no Claude. `--to <repo>:<kind>` picks the kind instead. An unknown repo
 name lists the repos that have agents open. `--to <pane>` (a Herdr pane id such
 as `w8:p1`) is used as given, in any workspace.
 
-A pi pane in a Claude/Codex workspace therefore never intercepts their default
-sends. Reach it with `--to pi`, and pi picks its recipient with `--to claude`
-or `--to codex`.
+A pi or Grok pane in a workspace with both Claude and Codex therefore never
+intercepts their default sends. Reach it with `--to pi` or `--to grok`; it picks
+its own recipient with `--to claude` or `--to codex`. A repo folder named after a
+kind cannot be reached by that bare name: use `--to <repo>:<kind>` or a pane id.
 
 A pane waiting on a permission prompt refuses the message, and `agent-peer`
 says so rather than reporting success.
@@ -134,9 +135,9 @@ instructions, `~/.claude/CLAUDE.md` for Claude Code and `~/.codex/AGENTS.md` for
 Codex, and `~/.pi/agent/AGENTS.md` for pi:
 
 ```markdown
-- **Peers in Herdr:** when Claude, Codex or pi panes share a repo or a Herdr
+- **Peers in Herdr:** when Claude, Codex, pi or Grok panes share a repo or a Herdr
   workspace, message another with `agent-peer "<message>"` (Claude <-> Codex) or
-  `agent-peer --to <claude|codex|pi> "<message>"` (`agent-peer --list` shows peers;
+  `agent-peer --to <claude|codex|pi|grok> "<message>"` (`agent-peer --list` shows peers;
   reply to a received `[agent-peer from:… pane:<id>]` message with
   `agent-peer --to <id> "<reply>"`, and only if a reply is needed). Use it for
   handoffs, second opinions and review requests instead of asking me to relay.

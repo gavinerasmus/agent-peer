@@ -67,12 +67,12 @@ function Test-SwallowedDashDash {
 }
 
 $usage = @(
-  ('agent-peer ' + [char]0x2014 + ' message another agent (Claude, Codex, pi) in a Herdr pane:'),
+  ('agent-peer ' + [char]0x2014 + ' message another agent (Claude, Codex, pi, Grok) in a Herdr pane:'),
   'a peer in the same repo or workspace, or an agent in another repo.',
   'No realms, tmux or inbox involved.',
   '',
   '  agent-peer "<message>"                    send to the one peer (Claude <-> Codex)',
-  '  agent-peer --to <kind> "<message>"        a peer by agent kind (e.g. pi)',
+  '  agent-peer --to <kind> "<message>"        a peer by agent kind (pi, grok, ...)',
   '  agent-peer --to <repo> "<message>"        the Claude pane in another repo',
   '  agent-peer --to <repo>:<kind> "<message>" another repo''s agent of that kind',
   '  agent-peer --to <pane> "<message>"        a named pane (e.g. w8:p1)',
@@ -320,7 +320,7 @@ if (-not $target) {
   $target = Pick-One $other 'peer'
 } elseif ($target -cmatch '^w[^:]*:p[0-9A-Za-z]+$') {
   # A pane id is used as given.
-} elseif ($target -cmatch '^(claude|codex|pi)$') {
+} elseif ($target -cmatch '^(claude|codex|pi|grok)$') {
   # A bare agent kind means a peer of that kind.
   $kind = $target
   $other = @($peers | Where-Object { $_.kind -ceq $kind })

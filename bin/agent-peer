@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# agent-peer — message another agent (Claude, Codex, pi) in a Herdr pane:
+# agent-peer — message another agent (Claude, Codex, pi, Grok) in a Herdr pane:
 # a peer in the same repo or workspace, or an agent in another repo.
 # No realms, tmux or inbox involved.
 #
 #   agent-peer "<message>"                    send to the one peer (Claude <-> Codex)
-#   agent-peer --to <kind> "<message>"        a peer by agent kind (e.g. pi)
+#   agent-peer --to <kind> "<message>"        a peer by agent kind (pi, grok, ...)
 #   agent-peer --to <repo> "<message>"        the Claude pane in another repo
 #   agent-peer --to <repo>:<kind> "<message>" another repo's agent of that kind
 #   agent-peer --to <pane> "<message>"        a named pane (e.g. w8:p1)
@@ -185,7 +185,7 @@ if [ -z "$target" ]; then
   target=$(pick_one "$other" "peer") || exit $?
 elif [[ "$target" =~ ^w[^:]*:p[0-9A-Za-z]+$ ]]; then
   :  # A pane id is used as given.
-elif [[ "$target" =~ ^(claude|codex|pi)$ ]]; then
+elif [[ "$target" =~ ^(claude|codex|pi|grok)$ ]]; then
   # A bare agent kind means a peer of that kind.
   other=$(printf '%s' "$peers" | awk -F'\t' -v k="$target" '$2==k')
   [ -n "$other" ] || die "no $target peer in $self_repo or workspace $self_ws" 5

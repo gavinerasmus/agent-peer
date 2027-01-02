@@ -125,6 +125,24 @@ run `agent-peer.ps1` until you allow local scripts, for example with
 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`. That is your call to make
 for your machine.
 
+#### Codex on Windows
+
+These steps come from the Herdr documentation and public issue reports. They have
+not been tested with agent-peer on Windows yet.
+
+- **`agent-peer` is not recognised.** Programs keep the `PATH` they started with.
+  After adding the `bin` folder, restart Herdr and Codex. Stopping the Herdr
+  server closes its panes. Until then, call `agent-peer.ps1` by its full path.
+- **`Access is denied` and `herdr agent list failed`.** A Herdr server started as
+  administrator refuses ordinary programs, including sandboxed Codex commands.
+  Start Herdr from an ordinary terminal instead. Herdr can share an administrator
+  server (`allow_unelevated_clients`), but then any ordinary program in your
+  account can control administrator panes.
+- **`this pane (...) is not a detected agent`.** Since version 0.157, Codex windows
+  can share one background server, which keeps the pane id of the terminal that
+  started it ([Herdr report](https://github.com/herdrdev/herdr/issues/4649)).
+  Start Codex with `codex --no-daemon`. This can affect macOS and Linux too.
+
 ## Tell your agents about it
 
 Every message carries its own reply instruction. Recipients should verify its
